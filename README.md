@@ -55,7 +55,9 @@ With its senses cut it falls at once. Tipped over by hand it is weaker: at a lea
 
 <img src="assets/live_getup.png" width="100%" alt="From lying on the ground to standing in about three seconds: roll over, prop on an arm, lunge, stand">
 
-**The dog has both kinds of brain.** The default one was trained like the human, with rewards for a foot path and an order of footfalls but no recorded animal movement; it follows speed orders up to 3.5 m/s and turns. In 48 unseen runs per case it never fell undisturbed, and stayed up after an 80% kick in 100% at 1.2 m/s and 94% at 3 m/s, after a full one in 96% and 81%. Its spine, neck and tail move with the stride. It cannot get up after a fall yet. The evolved one stays selectable.
+**The dog has both kinds of brain.** The default one was trained like the human, with rewards for a foot path and an order of footfalls but no recorded animal movement; it follows speed orders up to 3.5 m/s and turns. In 48 unseen runs per case it never fell undisturbed, and stayed up after an 80% kick in 100% at 1.2 m/s and 94% at 3 m/s, after a full one in 96% and 81%. Its spine, neck and tail move with the stride. If it does go down it gets up with a second spiking brain: in 104 unseen falls it stood within 6 s and walked on every time (median 1.8 s). All of those falls ended on a side. The evolved one stays selectable.
+
+<img src="assets/live_dogup.png" width="100%" alt="The dog rises from its side: chest and front legs first, then the hindquarters">
 
 <img src="assets/live_human.png" width="100%" alt="Four moments of the human walking: heel lifts, leg swings, arms swing against the legs">
 
