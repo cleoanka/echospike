@@ -772,7 +772,7 @@
 
   function steer(direction) {
     if (!commandable() || !state.command) return;
-    const [right, left] = steered().sim.commandRange.turn;
+    const [left, right] = steered().sim.commandRange.turn;   // the engine counts turns to the right as positive
     state.command.turn = direction > 0 ? left : direction < 0 ? right : 0;
     for (const button of $("turns").children) button.setAttribute("aria-pressed", Number(button.dataset.turn) === direction);
     lanes.forEach(lane => lane.applyWorld());
