@@ -6,6 +6,7 @@
   const { clamp, sum, count, reduced, makeCanvas, fitCanvas, familyColour, drawChart, onSecondClick, colours } = EchoUI;
   const $ = id => document.getElementById(`b-${id}`);
 
+  const TURN_KEYS = { ArrowLeft: 1, ArrowRight: -1 };
   const RESTART_AFTER = 2;                          // seconds
   const MIN_LIFE = 3;                               // seconds a new brain is shown at least
   const RASTER = 120, AVERAGE = 25;                 // ticks
@@ -44,7 +45,7 @@
   const SENSES = { normal: "It feels its tilt, joints and feet.", numb: "It feels nothing, only its rhythm." };
 
   const state = {
-    compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true,
+    compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true, camera: "behind",
     speed: 1, paused: false, tab: "watch", command: null, herd: false,
   };
 
@@ -54,14 +55,14 @@
   const share = value => `${Math.round(value * 100)}%`;
   const HINTS = {
     terrain: "Bumps under the feet.", friction: "Low is slippery, like ice.", load: "Carried on the back.",
-    wind: "From the side, with gusts.", strength: "Power of the muscles.", sag: "How late it feels its body.",
+    wind: v => (v === 0 ? "No wind." : `Blows to the ${v > 0 ? "right" : "left"} of the track.`), strength: "Power of the muscles.", sag: "How late it feels its body.",
   };
   const WORLD = [
     { key: "tilt", label: "Floor tilt", min: -10, max: 10, step: 0.5, value: 0, show: v => `${v}°`,
-      hint: v => (v === 0 ? "The floor is level." : v > 0 ? "It faces uphill." : "It faces downhill.") },
+      hint: v => (v === 0 ? "The floor is level." : v > 0 ? "The track goes uphill." : "The track goes downhill.") },
     { key: "gravity", label: "Gravity", min: 1, max: 20, step: 0.01, value: creature.cfg.gravity, show: v => `${v.toFixed(1)} m/s²`,
       hint: () => `Earth has ${creature.cfg.gravity.toFixed(1)}.` },
-    ...(BodySim.settings || []).map(s => ({ ...s, show: s.key === "terrain" || s.key === "strength" ? share : plain(s), hint: () => HINTS[s.key] || "" })),
+    ...(BodySim.settings || []).map(s => ({ ...s, show: s.key === "terrain" || s.key === "strength" ? share : plain(s), hint: HINTS[s.key] || "" })),
   ];
   for (const { key, value } of WORLD) state.world[key] = value;
   // Everything a preset does not name is normal.
@@ -85,6 +86,9 @@
   ];
   const GET_UP = "echospike.walk.getup";            // remembers the switch
   try { state.autoGetUp = localStorage.getItem(GET_UP) !== "off"; } catch { /* storage is switched off */ }
+
+  const CAMERA = "echospike.walk.camera";           // remembers the choice
+  try { if (localStorage.getItem(CAMERA) === "side") state.camera = "side"; } catch { /* storage is switched off */ }
 
   const HERD = 6;                                   // bodies on stage, with the shown one
   const LANE_WIDTH = 1.1;                           // metres between two of them
@@ -554,7 +558,7 @@
       zoomAll(Math.exp(-clamp(event.deltaY, -60, 60) * 0.004));
     }, { passive: false });
     canvas.addEventListener("keydown", event => {
-      if (commandable() && !event.shiftKey) return;   // plain arrows steer the creature
+      if (commandable() && !event.shiftKey && event.key in TURN_KEYS) return;   // these steer the creature
       const turn = { ArrowLeft: [-30, 0], ArrowRight: [30, 0], ArrowUp: [0, -30], ArrowDown: [0, 30] }[event.key];
       if (turn) turnAll(...turn);
       else if (event.key === "+" || event.key === "=") zoomAll(1.15);
@@ -755,6 +759,10 @@
 
   // Only creatures whose brains take commands show these controls.
   function refreshCommands() {
+    // Left and right are easiest to see from behind. Creatures that take no orders keep the side view.
+    $("camera").hidden = !commandable() || !drawable.follow;
+    for (const lane of lanes) lane.view.follow = commandable() && state.camera === "behind" ? "heading" : "fixed";
+    press("cameras", value => value === state.camera);
     $("commands").hidden = !commandable();
     document.getElementById("walk-mode").classList.toggle("commandable", commandable());
     if (!commandable()) return;
@@ -818,7 +826,7 @@
   function fillCreature() {
     const { ready, trainable, cfg, best } = creature;
     fillButtons("brains", [...ready.map(key => [key, nameOf(key)]), ["yours", "Your brain"]]);
-    fillButtons("origins", [["random", "Random brains"], ...trainable.map(key => [key, key === "notax" ? "Free-spike brain" : `${nameOf(key)} brain`])]);
+    fillButtons("origins", [["random", "Random brains"], ...trainable.map(key => [key, key === "notax" ? "Free spikes" : nameOf(key)])]);
     $("compare").textContent = `Compare with ${nameOf(best)}`;
     $("compare").disabled = ready.length < 1;
     const price = $("train-sliders-price");
@@ -1158,6 +1166,7 @@
   fillButtons("creatures", creatures.map(({ key, label }) => [key, label]));
   for (const button of $("creatures").children) button.append(document.createElement("small"));
   if (matchMedia("(pointer: coarse)").matches) {
+    $("turn-hint").textContent = "Hold to turn";
     $("kick-hint").textContent = "Or tap the body where you want.";
     document.getElementById("body-lane").content.querySelector(".lying").textContent = "Down. Tap Get up.";
   }
@@ -1187,6 +1196,11 @@
   choose("creatures", showCreature);
   const getUp = () => lanes.forEach(lane => { if (lane.isDown()) lane.act("getUp"); });
   $("getup").addEventListener("click", getUp);
+  choose("cameras", value => {
+    state.camera = value;
+    for (const { view } of lanes) Object.assign(view, { yawTo: 0.52, pitchTo: 0.21 });   // undo what the visitor turned
+    try { localStorage.setItem(CAMERA, value); } catch { /* it works, but is not remembered */ }
+  });
   choose("auto-getup", value => {
     state.autoGetUp = value === "on";
     try { localStorage.setItem(GET_UP, value); } catch { /* it works, but is not remembered */ }
@@ -1202,8 +1216,8 @@
   choose("support", value => { state.support = value === "on"; });
   // Turning lasts as long as a button or an arrow key is held.
   $("turns").addEventListener("pointerdown", event => steer(Number(event.target.closest("button")?.dataset.turn || 0)));
+  $("turns").addEventListener("contextmenu", event => event.preventDefault());   // a long press on a phone
   for (const name of ["pointerup", "pointercancel", "blur"]) addEventListener(name, () => steer(0));
-  const TURN_KEYS = { ArrowLeft: 1, ArrowRight: -1 };
   const busy = event => document.getElementById("walk-mode").hidden || event.ctrlKey || event.metaKey || event.altKey || event.target.closest?.("input, [role=tab]");
   document.addEventListener("keydown", event => {
     if (busy(event) || event.shiftKey) return;

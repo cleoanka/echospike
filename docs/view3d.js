@@ -5,6 +5,7 @@
 const MAX_PARTS = 40, MAX_JOINTS = 40, MAX_CONTACTS = 16, MAX_SPRITES = 320, MAX_SHAPES = 220;
 const FOV = 0.56, TAN = Math.tan(FOV / 2), SHADOW = 1536;
 const TRAIL_N = 150, TRAIL_LIFE = 3.6, ARROW_LIFE = 1.1, RIPPLE_LIFE = 0.85, PRINT_LIFE = 7, MAX_PRINTS = 90, RAIL_N = 13;
+const HOME = 0.52, CHASE = -1.2;                   // camera angle beside the path, and behind the body's right shoulder
 const HERD = 7, TER_N = 128, CELL = 0.1;          // other bodies on the floor; heights of rough ground around the body
 const REF = 1.4;                                   // body height the constants below were tuned for
 const GLYPH_W = 64, GLYPH_H = 88, GLYPHS = '0123456789m';
@@ -137,6 +138,7 @@ in vec3 vP, vNor, vL; in float vH; flat in vec4 vM; flat in vec3 vE; flat in int
 uniform int uPass;
 void main() {
   if (uPass == 2) return;
+  if (uRight.w > 0. && grain(gl_FragCoord.xy) < uRight.w) discard;   // a herd member in front of the main body turns into a veil
   float S = uEye.w;
   vec3 n = normalize(vNor), eye = uEye.xyz;
   if (uPass == 1) { if (vH < 0.) discard; eye -= 2. * (dot(eye, uN.xyz) - uN.w) * uN.xyz; }
@@ -495,7 +497,8 @@ function study(sim, parts, joints, com, F, N, level) {
     }
   });
   const crown = Math.max(hi[1] - level, height);
-  return { style, height, crown, length, width, size, scale, tapers, pins, ties, clawed, extra, neck, visor, middle: (lo[0] + hi[0]) / 2 - dot(com, F), half: width / 2 };
+  const root = Math.max(parts.findIndex(p => p.role === 'pelvis'), 0) || Math.max(parts.findIndex(p => p.role === 'torso'), 0);
+  return { root, front: unrotate(parts[root].quat, F), style, height, crown, length, width, size, scale, tapers, pins, ties, clawed, extra, neck, visor, middle: (lo[0] + hi[0]) / 2 - dot(com, F), half: width / 2 };
 }
 
 // Eyes, ears, nose and crest. Everything sits on the physical head or snout and moves with it.
@@ -552,11 +555,11 @@ const studies = new Map();                         // one study per kind of body
 // One drawn body: its blended pose, its looks and how it feels. The view itself is the main one, herd members are the others.
 class Figure {
   constructor() { this.parts = []; this.joints = []; this.extras = []; this.rest(); }
-  rest() { this.body = null; this.loads = []; this.fall = 0; this.down = 0; this.held = 0; this.lastTime = -1; this.last = null; }
+  rest() { this.body = null; this.loads = []; this.fall = 0; this.down = 0; this.held = 0; this.lastTime = -1; this.last = null; this.facing = 0; }
   forget() { this.rest(); }
 
   // Takes the state of a simulation; returns the time that passed for the body, which may run faster than the clock.
-  follow(sim, prev, alpha, dt, place) {
+  take(sim, prev, alpha, dt, place) {
     const st = sim.state || { time: 0, alive: true, tilt: 0 }, kind = (sim.bodyKey || '') + '/' + sim.parts.length;
     if (kind !== this.kind || st.time < this.lastTime - 1e-6 || (this.last && dist(this.last, sim.com) > 3)) this.forget();
     const passed = this.lastTime < 0 ? 0 : st.time - this.lastTime;
@@ -603,6 +606,9 @@ class Figure {
     const B = this.body;
     this.parts.forEach((p, i) => { p.taper = B.tapers[i] || 0; });
     this.extras = B.extra.map(e => { const p = this.parts[e.part]; return { ...e, pos: add(p.pos, rotate(p.quat, e.at)), quat: qmul(p.quat, e.quat) }; });
+    // which way it faces on the floor, counted on through full turns; right is positive; a lying body keeps its last direction
+    const ahead = rotate(this.parts[B.root].quat, B.front), x = dot(ahead, F), z = dot(ahead, cross(F, N));
+    if (Math.hypot(x, z) > 0.6) { const a = Math.atan2(z, x) - this.facing; this.facing += a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); }
     this.held = mix(this.held, st.alive === false ? 0 : clamp(sim.assist || 0, 0, 1), ease(dt, 5));
     const S = this.scale;
     const warn = st.alive === false ? (st.cause === 'starved' ? 0.2 : 1) : 0.55 * smooth(0.55, 1.15, st.tilt || 0);
@@ -621,6 +627,9 @@ class Figure {
   }
 
   onAxis(p, pos) { const l = toLocal(p, pos); return add(p.pos, rotate(p.quat, l.map((x, i) => clamp(x, -p.core[i], p.core[i])))); }
+
+  // The direction on the floor at an angle from the path.
+  toward(a) { return add(this.F.map(x => x * Math.cos(a)), cross(this.F, this.N), Math.sin(a)); }
 
   // Writes what the shaders know about this body into a frame: colours, joints and occlusion proxies.
   light(g, dim, accent, quiet = 1) {
@@ -666,16 +675,17 @@ class Figure {
 
 /* ---------- renderer ---------- */
 class BodyView extends Figure {
-  static features = { herd: HERD, flag: true, terrain: true };
+  static features = { herd: HERD, flag: true, terrain: true, follow: true };
 
   constructor(canvas, opts = {}) {
     super();
     this.canvas = canvas;
     this.reducedMotion = !!opts.reducedMotion;
     this.ok = false; this.error = '';
-    this.yaw = this.yawTo = 0.52; this.pitch = this.pitchTo = 0.21; this.zoomNow = this.zoomTo = 1;
+    this.yaw = this.yawTo = HOME; this.pitch = this.pitchTo = 0.21; this.zoomNow = this.zoomTo = 1;
     this.frame = new Float32Array(76 + 4 * (MAX_JOINTS + MAX_CONTACTS + 2 * MAX_PARTS));
     this.arrows = []; this.herd = []; this.shown = [];
+    this.follow = opts.follow || 'fixed'; this.chase = +(this.follow === 'heading');  // 'heading': the camera turns with the body
     this.forget();
     let gl = null;
     try { gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' }); } catch (e) { /* reported below */ }
@@ -774,7 +784,7 @@ class BodyView extends Figure {
   }
 
   // Clears everything that depends on earlier frames; used when a run starts again.
-  forget() { this.rest(); this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.weight = 0; this.rail = null; this.focus = null; this.track = null; if (this.arrows) this.arrows.length = 0; }
+  forget() { this.rest(); this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.weight = 0; this.rail = null; this.focus = null; this.track = null; this.turn = null; if (this.arrows) this.arrows.length = 0; }
 
   resize() {
     const c = this.canvas, d = Math.min(window.devicePixelRatio || 1, 2);
@@ -809,13 +819,14 @@ class BodyView extends Figure {
     if (!this.ok || !sim) return;
     this.resize();
     const { prev = null, accent = null } = opts, dim = clamp(opts.dim || 0, 0, 1), dt = clamp(opts.dt === undefined ? 1 / 60 : opts.dt, 0, 0.1);
-    const st = sim.state || { time: 0, alive: true, tilt: 0 }, passed = this.follow(sim, prev, opts.alpha, dt);
+    const st = sim.state || { time: 0, alive: true, tilt: 0 }, passed = this.take(sim, prev, opts.alpha, dt);
     const guests = (opts.herd || []).slice(0, HERD).filter(h => h && h.sim);
     while (this.herd.length < guests.length) this.herd.push(new Figure());
-    guests.forEach((h, i) => this.herd[i].follow(h.sim, h.prev, opts.alpha, dt, { side: h.side || 0, level: this.level }));
+    guests.forEach((h, i) => this.herd[i].take(h.sim, h.prev, opts.alpha, dt, { side: h.side || 0, level: this.level }));
     this.guests = guests.length;
     this.survey(sim, guests);
     this.animate(sim, st, dt, passed);
+    this.steer(st, dt, passed);
     this.camera(dt);
     this.gather(guests);
     this.flag = Number.isFinite(opts.flag) ? opts.flag : null; this.clock = (this.clock || 0) + dt;
@@ -864,6 +875,9 @@ class BodyView extends Figure {
     this.shown = guests.map((h, i) => ({ h, fig: this.herd[i] })).filter(m => {
       const c = sub(m.fig.com, eye), R = 0.6 * Math.hypot(m.fig.body.length, m.fig.body.height), z = dot(c, f), away = dist(m.fig.com, this.com) / this.scale;
       m.fade = smooth(5, 10, away); m.away = away * this.scale + R;
+      // how much it stands between the viewer and the main body
+      const line = sub(this.com, eye), t = dot(c, line) / dot(line, line), near = dist(m.fig.com, add(eye, line, t)) / (0.5 * this.body.length + 0.35 * this.scale);
+      m.veil = t > 0.97 ? 0 : 0.86 * (1 - smooth(0.55, 1.15, near)) * smooth(0.97, 0.88, t);
       return m.fade < 0.98 && z > Math.max(0.4 * d, R) && Math.abs(dot(c, r)) < z * TAN * aspect + R * 1.2 && Math.abs(dot(c, u)) < z * TAN + R * 1.2;
     });
   }
@@ -900,7 +914,7 @@ class BodyView extends Figure {
         if ((landed && !again) || !t.print) { t.print = { age: 0, power: 0 }; this.prints.push(t.print); if (this.prints.length > MAX_PRINTS) this.prints.shift(); }
         if (t.goal > t.print.power) {
           const ax = [0, 1, 2].map(k => { const e = [0, 0, 0]; e[k] = q.core[k] + q.r; const w = rotate(q.quat, e); return add(w, N, -dot(w, N)); }).sort((a, b) => Math.hypot(...b) - Math.hypot(...a));
-          if (dot(ax[0], F) < 0) ax[0] = ax[0].map(x => -x);
+          if (dot(ax[0], this.toward(this.facing)) < 0) ax[0] = ax[0].map(x => -x);
           const at = sole ? q.pos : t.pos, side = cross(F, N);
           Object.assign(t.print, { at: p.pos, claw: this.body.clawed.has(part), pos: this.onGround(at), long: long * 1.2, wide: clamp(Math.hypot(...ax[1]) / long * 1.15, 0.3, 1), turn: Math.atan2(dot(ax[0], side), dot(ax[0], F)), power: t.goal });
         }
@@ -923,9 +937,9 @@ class BodyView extends Figure {
     while (this.trail.length && (this.trail.length > TRAIL_N || this.trail[this.trail.length - 1].age > TRAIL_LIFE)) this.trail.pop();
   }
 
-  // How far the drawn body reaches from its centre of mass: back, front, up, left, right.
-  reach() {
-    const { F, N } = this, side = cross(F, N), out = [0, 0, 0, 0, 0];
+  // How far the drawn body reaches from its centre of mass along a direction: back, front, up, left, right.
+  reach(F) {
+    const { N } = this, side = cross(F, N), out = [0, 0, 0, 0, 0];
     for (const p of [...this.parts, ...this.extras]) {
       const l = p.core, x = rotate(p.quat, [l[0], 0, 0]), y = rotate(p.quat, [0, l[1], 0]), z = rotate(p.quat, [0, 0, l[2]]);
       const half = a => Math.abs(dot(x, a)) + Math.abs(dot(y, a)) + Math.abs(dot(z, a)) + p.r, c = sub(p.pos, this.com);
@@ -936,9 +950,27 @@ class BodyView extends Figure {
     return out;
   }
 
+  // The heading the camera turns with: slow enough to ignore the sway of a step and a short twist after a kick.
+  steer(st, dt, passed) {
+    const chase = this.follow === 'heading', full = 2 * Math.PI;
+    if (this.turn === null) { this.turn = this.facing; this.spin = 0; this.calm = 1; }
+    if (this.chase === 0 || (this.chase === 1 && !chase)) { const k = full * Math.round(this.turn / full); this.turn -= k; this.facing -= k; } // whole turns are not unwound
+    // it hardly moves after a kick, and waits while the body lies on the floor or gets up
+    const wanted = st.alive === false || st.skill === 'getup' || st.tilt > 0.9 ? 0.04 : st.recovering ? 0.35 : 1;
+    this.calm = mix(this.calm, wanted, ease(passed, wanted < this.calm ? 12 : 1.5));
+    const w = 3.4 * this.calm, n = Math.ceil(passed / 0.02);
+    for (let i = 0; i < n; i++) {
+      const h = passed / n;
+      this.spin = clamp(this.spin + h * (w * w * (this.facing - this.turn) - (2 * w + 6 * (1 - this.calm)) * this.spin), -1.8, 1.8);
+      this.turn += h * this.spin;
+    }
+    this.chase = clamp(this.chase + (chase ? dt : -dt) / 1.2, 0, 1);
+  }
+
   // Follows without lag by carrying the body's speed, and frames the space the gait really uses, with room ahead.
   camera(dt) {
-    const S = this.size, { F, N, com } = this, side = cross(F, N), now = this.reach();
+    const S = this.size, { N, com } = this, blend = this.chase * this.chase * (3 - 2 * this.chase), heading = this.turn * blend;
+    const F = heading ? this.toward(heading) : this.F, side = cross(F, N), now = this.reach(F);
     if (!this.track) this.track = { com: [...com], at: [...com], v: [0, 0, 0], reach: now };
     const t = this.track;
     if (dt > 0) {
@@ -952,7 +984,8 @@ class BodyView extends Figure {
     const o = this.reducedMotion ? 1 : ease(dt, 13);
     this.yaw = mix(this.yaw, this.yawTo, o); this.pitch = mix(this.pitch, this.pitchTo, o); this.zoomNow = mix(this.zoomNow, this.zoomTo, o);
     const aspect = this.canvas.width / this.canvas.height;
-    const cp = Math.cos(this.pitch), dir = [Math.sin(this.yaw) * cp, Math.sin(this.pitch), Math.cos(this.yaw) * cp], [r, u] = basis(dir.map(x => -x));
+    const yaw = this.yaw + blend * (CHASE - HOME) - heading, pitch = Math.min(this.pitch + 0.09 * blend, 1.45);   // what the user turned stays on top
+    const cp = Math.cos(pitch), dir = [Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp], [r, u] = basis(dir.map(x => -x));
     // corners of the box to show, seen from the point on the floor under the centre of mass
     const ahead = long * (0.16 + 0.22 * Math.max(pace, 0)), corners = [];
     for (const x of [-back - 0.04 * S, front + ahead]) for (const y of [0, Math.max(up, 0.5 * S)]) for (const z of [-left, right])
@@ -978,12 +1011,14 @@ class BodyView extends Figure {
     if (low < 0) eye = add(eye, N, -low);
     const f = norm(sub(aim, eye)), [cr, cu] = basis(f);
     this.cam = { eye, r: cr, u: cu, f, aspect, d };
-    // the ruler lies on the viewer's side of the path, on whole steps, and changes place only while it is invisible
-    const across = Math.cos(this.yaw), step = 0.5 * S, lane = this.rail ? this.rail.lane : 0, far = Math.abs(this.focus[2] - lane) > 0.75 * step, hand = across > 0 ? 1 : -1;
-    if (!this.rail) this.rail = { lane: Math.round(this.focus[2] / step) * step, side: hand, a: 1 };
-    const R = this.rail, move = far || hand !== R.side;
-    R.a = clamp(R.a + (move ? -dt : dt) * 4, 0, 1);
-    if (move && R.a === 0) { R.lane = Math.round(this.focus[2] / step) * step; R.side = hand; }
+    // the ruler lies on the viewer's side of the path, on whole steps, and changes place only while it is invisible;
+    // it measures along the path, so it rests while a steered body walks across
+    const across = Math.cos(yaw), step = 0.5 * S, z = this.focus[2], along = Math.abs(Math.cos(this.turn)), off = blend > 0.5 && along < (this.rail && this.rail.off ? 0.85 : 0.7);
+    if (!this.rail) this.rail = { lane: Math.round(z / step) * step, side: across > 0 ? 1 : -1, a: 1 };
+    const R = this.rail, hand = Math.abs(across) < 0.12 * blend ? R.side : across > 0 ? 1 : -1, move = Math.abs(z - R.lane) > (blend > 0.5 ? 2 : 0.75) * step || hand !== R.side;
+    R.off = off;
+    R.a = clamp(R.a + (move || off ? -dt : dt) * 4, 0, 1);
+    if (move && R.a === 0) { R.lane = Math.round(z / step) * step; R.side = hand; }
   }
 
   fill(dim, accent) {
@@ -1009,13 +1044,13 @@ class BodyView extends Figure {
     this.nInst = k;
     this.shown.forEach((m, i) => {
       m.g = this.frames[i]; m.g.set(g);
-      m.fig.light(m.g, clamp(m.h.dim || 0, 0, 1), m.h.accent, 0.62); m.g[63] = m.fade;
+      m.fig.light(m.g, clamp(m.h.dim || 0, 0, 1), m.h.accent, 0.62); m.g[63] = m.fade; m.g[67] = m.veil;
       m.n = m.fig.shapes(this.inst, MAX_SHAPES * (i + 1));
     });
 
     const P = this.sprites; k = 0;
     const sprite = (pos, size, col, a, kind, t, turn = 0, wide = 1) => { if (k < MAX_SPRITES && a > 0.002) P.set([...pos, size, ...col.map(x => Math.pow(x, 1 / 2.2)), a, kind, t, turn, wide], 12 * k++); };
-    for (const { fig, fade } of this.shown) sprite(this.onGround(add(fig.com, this.F, fig.body.middle * 0.6)), fig.body.length * 0.42, WHITE, 0.55 * (1 - fade), 4, 0, 0, clamp(fig.body.width / fig.body.length * 1.4, 0.3, 1));
+    for (const { fig, fade } of this.shown) sprite(this.onGround(add(fig.com, this.toward(fig.facing), fig.body.middle * 0.6)), fig.body.length * 0.42, WHITE, 0.55 * (1 - fade), 4, 0, fig.facing, clamp(fig.body.width / fig.body.length * 1.4, 0.3, 1));
     this.prints.forEach((p, i) => {
       if (!p.power) return;
       const a = 0.42 * p.power * Math.min(1, (MAX_PRINTS - this.prints.length + i) / 12) * Math.pow(1 - p.age, 1.5) * Math.min(1, 0.35 + p.age * 12) * (0.4 + 0.6 * lum), side = cross(this.F, N);

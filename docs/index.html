@@ -159,15 +159,26 @@
 
   <div id="b-lanes" class="lanes"></div>
 
+  <div class="camera" id="b-camera" hidden>
+    <span id="b-camera-label">Camera</span>
+    <div class="seg" role="group" aria-labelledby="b-camera-label" id="b-cameras">
+      <button type="button" data-value="behind">Behind</button>
+      <button type="button" data-value="side">Side</button>
+    </div>
+  </div>
+
   <div class="commands" id="b-commands" aria-label="Commands" role="group" hidden>
     <div class="command">
       <label for="b-speed">Speed</label>
       <div class="pace"><div class="slider"><input type="range" id="b-speed" step="0.1"></div><p aria-hidden="true"><span>Stand</span><span>Walk</span><span id="b-run-word">Run</span></p></div>
       <output id="b-speed-value" for="b-speed"></output>
     </div>
-    <div class="seg" role="group" aria-label="Turn while held" id="b-turns">
-      <button type="button" data-turn="1">Left</button>
-      <button type="button" data-turn="-1">Right</button>
+    <div class="turning-box">
+      <div class="seg" role="group" aria-label="Turn while held" aria-describedby="b-turn-hint" id="b-turns">
+        <button type="button" data-turn="1">Left</button>
+        <button type="button" data-turn="-1">Right</button>
+      </div>
+      <p id="b-turn-hint">Hold to turn, or use the arrow keys</p>
     </div>
     <button type="button" class="btn" id="b-flip" hidden>Flip</button>
   </div>
@@ -349,10 +360,10 @@
 <template id="body-lane">
   <article class="lane">
     <div class="arena stage">
-      <canvas tabindex="0" role="application" aria-label="Walking creature. Arrow keys turn the view, plus and minus zoom, Enter kicks the body."></canvas>
+      <canvas tabindex="0" role="application" aria-label="Walking creature. Shift with the arrow keys turns the view, plus and minus zoom, Enter kicks the body."></canvas>
       <svg class="aim" aria-hidden="true" hidden><circle r="7"/><line/></svg>
       <h2 class="lane-name"></h2>
-      <p class="view-hint">Drag the background to turn, scroll or pinch to zoom</p>
+      <p class="view-hint">Drag the background to look around, scroll or pinch to zoom</p>
       <p class="doing" hidden></p>
       <p class="lying" role="status" hidden>Down. Press G to get up.</p>
       <p class="problem" hidden></p>
