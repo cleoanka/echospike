@@ -489,6 +489,43 @@
       }
     }
 
+    // The hand of the visitor: a damped spring from one point of a link or a crate to a point of the world.
+    // It pulls with at most hand.most times the weight, and the brain does not know about it.
+    const hand = { on: false, link: 0, crate: -1, at: new Float64Array(3), to: new Float64Array(3), quick: 13, damp: 1.6, most: 2.5 };
+    const pull = new Float64Array(3);
+    function grip(h) {
+      const { crate, at, to } = hand, own = crate < 0, R = own ? rot : obs.rot, w = 9 * (own ? hand.link : crate);
+      const where = own ? pos : obs.pos, k = 3 * (own ? hand.link : crate), v = own ? vel : obs.vel, a = 6 * (own ? hand.link : crate);
+      const M = own ? totalMass + cargo : obs.mass[crate], i = own ? hand.link : N + crate;
+      const rx = R[w] * at[0] + R[w + 1] * at[1] + R[w + 2] * at[2], ry = R[w + 3] * at[0] + R[w + 4] * at[1] + R[w + 5] * at[2];
+      const rz = R[w + 6] * at[0] + R[w + 7] * at[1] + R[w + 8] * at[2];
+      const x = rx + (own ? where[k] : 0), y = ry + (own ? where[k + 1] : 0), z = rz + (own ? where[k + 2] : 0); // about the origin of the forces
+      const from = own ? base : obs.pos, b = own ? 0 : k, stiff = M * hand.quick * hand.quick, drag = hand.damp * M * hand.quick;
+      pull[0] = stiff * (to[0] - from[b] - x) - (drag + h * stiff) * (v[a + 3] + v[a + 1] * z - v[a + 2] * y);
+      pull[1] = stiff * (to[1] - from[b + 1] - y) - (drag + h * stiff) * (v[a + 4] + v[a + 2] * x - v[a] * z);
+      pull[2] = stiff * (to[2] - from[b + 2] - z) - (drag + h * stiff) * (v[a + 5] + v[a] * y - v[a + 1] * x);
+      const most = hand.most * M * max(env.gravity, 9.81), size = sqrt(pull[0] ** 2 + pull[1] ** 2 + pull[2] ** 2), part = size > most ? most / size : 1;
+      const give = part * h * (drag + h * stiff);
+      addForce(i, x, y, z, 1, 0, 0, give, part * pull[0]);
+      addForce(i, x, y, z, 0, 1, 0, give, part * pull[1]);
+      addForce(i, x, y, z, 0, 0, 1, give, part * pull[2]);
+      if (!own) obs.rest[crate] = 0;
+    }
+    // Take hold of a link, or of a crate, at a point of the world. Without a point the hand opens.
+    function grab(link, point, crate = -1) {
+      if (hand.on && hand.crate < 0 && own.byOrder && !life.fell) life.facing = atan2(rot[6], rot[0]); // it goes on in the direction it looks now
+      hand.on = !!point && (crate < 0 || (crate < obs.n && obs.mass[crate] > 0));
+      if (!hand.on) return;
+      const mine = crate < 0, R = mine ? rot : obs.rot, w = 9 * (mine ? link : crate), k = 3 * (mine ? link : crate);
+      const [x, y, z] = [0, 1, 2].map(r => point[r] - (mine ? base[r] + pos[k + r] : obs.pos[k + r]));
+      for (let r = 0; r < 3; r++) hand.at[r] = R[w + r] * x + R[w + 3 + r] * y + R[w + 6 + r] * z;
+      hand.to.set(point);
+      hand.link = link;
+      hand.crate = crate;
+      if (mine) kicked.length = 0; // a kick that is not over yet does not count: it has help
+    }
+    const inHand = () => hand.on && hand.crate < 0;
+
     // Bumps: a few sine waves whose phases come from the life's seed. The start is flat.
     const hills = [[1.9, 0.6], [-0.8, 2.3], [3.1, -1.7], [0.9, 3.4], [4.3, 2.2]], phases = new Float64Array(hills.length);
     const slope = new Float64Array(2); // of the bumps, along x and z, as of the last call
@@ -905,6 +942,7 @@
     }
     function removeObstacle(o) {
       if (!(o >= 0 && o < obs.n)) return;
+      if (hand.crate >= o) { if (hand.crate === o) hand.on = false; else hand.crate--; }
       for (let i = o; i < obs.n - 1; i++) {
         obs.kind[i] = obs.kind[i + 1];
         for (const [a, k] of [[obs.shape, 1], [obs.strewn, 1], [obs.size, 3], [obs.pos, 3], [obs.quat, 4], [obs.rot, 9], [obs.bound, 1],
@@ -1071,6 +1109,7 @@
         const k = 3 * cfg.kickLink, t = steps * dt, gust = 1 + 0.5 * sin(1.7 * t) * sin(0.6 * t + 1);
         addForce(cfg.kickLink, mid[k], mid[k + 1], mid[k + 2], 0, 0, 1, 0, env.wind * gust);
       }
+      if (hand.on) grip(h);
       for (let n = 0; n < pushes.length; n++) {
         const p = pushes[n];
         if (p.left <= 0) continue;
@@ -1318,6 +1357,7 @@
       vel[3] = 0.1 * (2 * random() - 1); // never perfectly still
       vel[5] = 0.1 * (2 * random() - 1);
       steps = 0;
+      hand.on = false;
       nextPush = between(cfg.pushFirst);
       kicked.length = 0;
       life.time = life.distance = life.spikes = life.spent = life.tilt = life.fallTime = life.base = life.spikeCost = 0;
@@ -1413,7 +1453,7 @@
       }
     }
     // The pacemaker's pace: a gene, or, in a body that takes orders, set by the ordered speed.
-    const hertz = () => (life.rising ? 0 : !own.byOrder ? life.hertz : env.speed < 0.1 ? 0 : own.f0 + own.f1 * env.speed);
+    const hertz = () => (life.rising ? 0 : !own.byOrder ? life.hertz : abs(env.speed) < 0.1 ? 0 : own.f0 + own.f1 * abs(env.speed));
 
     function feel() {
       sense.fill(0);
@@ -1456,7 +1496,7 @@
       if (cfg.commands && !life.rising) { // orders wait until it stands
         const o = cfg.at.order, half = cfg.command.speed / 2;
         sense[o] = env.speed / half;
-        sense[o + 1] = (env.speed - half) / half;
+        sense[o + 1] = (env.speed < 0 ? -env.speed : env.speed - half) / half; // alone it means backwards
         sense[o + 2] = env.flip;
         pair(cfg.at.turn + sideIn, cfg.at.turn, env.turn / cfg.command.turn);
       }
@@ -1563,6 +1603,11 @@
     // A fallen body with a second brain: after a moment on the ground, or when asked, that brain takes
     // over with full muscles, until the body has stood for half a second.
     function lie() {
+      if (inHand()) { // nobody gets up in the air
+        env.getUp = false;
+        life.standing = 0;
+        if (!life.rising) life.down = min(life.down, 0.3);
+      }
       if (!life.rising) {
         if (!env.getUp && !(env.autoGetUp && life.down > 0.8)) return;
         life.rising = true;
@@ -1628,7 +1673,7 @@
       if (life.fell) return;
       life.stretch = life.distance - life.stretchStart;
       life.longest = max(life.longest, life.stretch);
-      life.fell = hasFallen();
+      life.fell = !inHand() && hasFallen(); // held up or pressed down is not fallen
       if (life.fell) {
         life.falls++;
         life.down = 0;
@@ -1664,7 +1709,7 @@
       out[at + 7] = calmness.shake;
     }
 
-    return { loadHalf, loadWhole, tip, reset, calm, tick, live, push, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
+    return { loadHalf, loadWhole, tip, reset, calm, tick, live, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
              get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
              tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, calmness, retime: () => { startX = feetX(); } };
@@ -2756,6 +2801,22 @@
     // Poke a part: impulse in N s at a point of the world.
     push(part, point, impulse) { this.engine.push((this.body.parts[part] || this.body.pack).link, point, impulse); }
 
+    // Take hold of a part, or of a crate in s.obstacles, at a point of the world and keep it there with a damped
+    // spring until letGo or a reset. While the body is held it cannot fall or start to get up.
+    grab(part, point) { this.engine.grab((this.body.parts[part] || this.body.pack).link, point); }
+    grabObstacle(i, point) { this.engine.grab(0, point, i); }
+    holdAt(point) { this.engine.hand.to.set(point); }
+    letGo() { this.engine.grab(); }
+
+    // The held point as it is now and where it is pulled to, or null.
+    get held() {
+      const { hand, rot, pos, base, obs } = this.engine, { at, crate, link } = hand;
+      if (!hand.on) return null;
+      const own = crate < 0, R = own ? rot : obs.rot, w = 9 * (own ? link : crate), k = 3 * (own ? link : crate);
+      const point = [0, 1, 2].map(r => (own ? base[r] + pos[k + r] : obs.pos[k + r]) + R[w + 3 * r] * at[0] + R[w + 3 * r + 1] * at[1] + R[w + 3 * r + 2] * at[2]);
+      return { point, to: [...hand.to], obstacle: crate };
+    }
+
     // A short strong push on the trunk; strength 1 changes the body's velocity by kickSize m/s.
     kick([x, y, z], strength = 0.5) {
       const n = strength * this.body.kickSize / (Math.hypot(x, y, z) || 1);
@@ -2805,7 +2866,7 @@
       env.numb = this.throttle === "numb";
       env.assist = Math.min(Math.max(Number(this.assist) || 0, 0), 1);
       const orders = e.own.byOrder && command; // an evolved animal takes none
-      env.speed = orders ? command.speed : 0;
+      env.speed = orders ? Math.max(command.speed, Math.min(this.commandRange.speed[0], 0)) : 0; // backwards only for a brain that says it can
       env.turn = orders ? command.turn : 0;
       env.flip = orders && command.skill === "flip" ? 1 : 0;
       const turn = this.floorTilt - env.tilt; // the floor cannot jump

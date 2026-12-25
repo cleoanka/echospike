@@ -159,11 +159,20 @@
 
   <div id="b-lanes" class="lanes"></div>
 
-  <div class="camera" id="b-camera" hidden>
-    <span id="b-camera-label">Camera</span>
-    <div class="seg" role="group" aria-labelledby="b-camera-label" id="b-cameras">
-      <button type="button" data-value="behind">Behind</button>
-      <button type="button" data-value="side">Side</button>
+  <div class="camera">
+    <div>
+      <span id="b-mouse-label">Mouse</span>
+      <div class="seg" role="group" aria-labelledby="b-mouse-label" id="b-mouse">
+        <button type="button" data-value="kick">Kick</button>
+        <button type="button" data-value="grab">Grab</button>
+      </div>
+    </div>
+    <div id="b-camera" hidden>
+      <span id="b-camera-label">Camera</span>
+      <div class="seg" role="group" aria-labelledby="b-camera-label" id="b-cameras">
+        <button type="button" data-value="behind">Behind</button>
+        <button type="button" data-value="side">Side</button>
+      </div>
     </div>
   </div>
 

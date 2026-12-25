@@ -12,6 +12,7 @@
   const RASTER = 120, AVERAGE = 25;                 // ticks
   const FULL_DRAG = 180;                            // pixels for the strongest kick
   const KICK_SPEED = 1.2;                           // m/s that the strongest kick gives the whole body
+  const PAN = 3;                                    // m/s the view moves along while a held body is pulled over its edge
   const WALK_FROM = 0.2, RUN_FROM = 2.2;            // m/s
   const SCALE = 12;                                 // power that fills the bar
 
@@ -45,8 +46,10 @@
   const panel = name => $(name === "brains" ? "brains-panel" : name);
   const SENSES = { normal: "It feels its tilt, joints and feet.", numb: "It feels nothing, only its rhythm." };
 
+  const touch = matchMedia("(pointer: coarse)").matches;
+
   const state = {
-    compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true, camera: "behind", tool: null, placed: [],
+    compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true, camera: "behind", mouse: "kick", tool: null, placed: [],
     speed: 1, paused: false, tab: "watch", command: null, herd: false,
   };
 
@@ -95,6 +98,8 @@
 
   const CAMERA = "echospike.walk.camera";           // remembers the choice
   try { if (localStorage.getItem(CAMERA) === "side") state.camera = "side"; } catch { /* storage is switched off */ }
+  const MOUSE = "echospike.walk.mouse";
+  try { if (localStorage.getItem(MOUSE) === "grab") state.mouse = "grab"; } catch { /* storage is switched off */ }
 
   const HERD = 6;                                   // bodies on stage, with the shown one
   const LANE_WIDTH = 1.1;                           // metres between two of them
@@ -192,6 +197,8 @@
     }
 
     restart(seed, record = null) {
+      this.drop();
+      this.grabbed = false;
       this.loadBrain(record);
       this.replaying = record;
       // A life is its brain, its seed and everything done to it, so it can be repeated exactly.
@@ -314,7 +321,7 @@
       if (this.history.length > RASTER) this.history.shift();
       this.paintTick(frame, this.ticks++);
       const { records } = creature, { distance } = this.sim.state;
-      if (!this.replaying && distance > (records[this.brain]?.distance || 0)) {
+      if (!this.replaying && !this.grabbed && distance > (records[this.brain]?.distance || 0)) {
         records[this.brain] = { distance, x: this.sim.com[0], ticks: this.ticks, life: this.life };
       }
       this.path.push(distance);
@@ -367,11 +374,74 @@
       }
     }
 
+    /* ---------- holding the body or a crate with the pointer ---------- */
+
+    // hit comes from the view: a part of the body or an obstacle, and the point that was picked.
+    grab(hit, x, y) {
+      if (this.replaying) this.takeOver();
+      if (hit.part === undefined) this.sim.grabObstacle(hit.obstacle, hit.point);
+      else this.sim.grab(hit.part, hit.point);
+      if (!this.sim.held) return;
+      this.grabbed = true;                         // no record with a helping hand
+      const { view } = this, { camera, reach } = BodyView.prototype;
+      // The camera waits, or it would follow the body and carry the hand along with it.
+      const still = { com: [...view.com], reach: null };
+      view.steer = () => {};
+      view.reach = F => (still.reach ||= reach.call(view, F));
+      view.camera = dt => {
+        const { com } = view;
+        view.com = still.com;
+        camera.call(view, dt);
+        view.com = com;
+      };
+      this.grip = { x, y, still, point: hit.point, normal: [...view.cam.f] };
+      this.canvas.classList.add("holding");
+    }
+
+    // The hand is where the pointer is, in the plane through the picked point that faces the camera.
+    pull(dt) {
+      const { grip, view, sim, aim } = this;
+      if (!grip) return;
+      if (!sim.held) return this.drop();
+      const box = this.canvas.getBoundingClientRect(), side = (grip.x - box.left) / box.width * 2 - 1, over = clamp((Math.abs(side) - 0.72) / 0.2, 0, 1);
+      if (over > 0) {                              // near the edge the view moves along
+        const step = Math.sign(side) * over * PAN * dt, { r } = view.cam;
+        grip.still.com[0] += r[0] * step;
+        grip.still.com[2] += r[2] * step;
+      }
+      const line = view.ray(grip.x, grip.y), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const far = line && dot(grip.point.map((v, i) => v - line.eye[i]), grip.normal) / dot(line.dir, grip.normal);
+      if (far > 0) {
+        const to = line.eye.map((v, i) => v + line.dir[i] * far);
+        to[1] = Math.max(to[1], sim.heightAt(to[0], to[2]) + 0.03);
+        sim.holdAt(to);
+      }
+      const { eye, r, u, f, aspect } = view.cam, away = sim.held.point.map((v, i) => v - eye[i]), deep = dot(away, f) * Math.tan(0.28);
+      const x = (dot(away, r) / deep / aspect + 1) / 2 * box.width, y = (1 - dot(away, u) / deep) / 2 * box.height;
+      const ends = { x1: x, y1: y, x2: grip.x - box.left, y2: grip.y - box.top };
+      for (const [name, value] of Object.entries(ends)) aim.querySelector("line").setAttribute(name, value);
+      aim.querySelector("circle").setAttribute("cx", x);
+      aim.querySelector("circle").setAttribute("cy", y);
+      aim.toggleAttribute("hidden", false);
+    }
+
+    drop() {
+      if (!this.grip) return;
+      this.grip = null;
+      this.sim.letGo();
+      const { view } = this;
+      delete view.steer; delete view.reach; delete view.camera;
+      if (view.track) view.track.com = [...view.com];   // the camera catches up gently
+      this.aim.toggleAttribute("hidden", true);
+      this.canvas.classList.remove("holding");
+    }
+
     draw(alpha, dt) {
       const { view, problem } = this;
       problem.hidden = view.ok;
       if (view.ok) view.draw(this.sim, { alpha, prev: this.previous, dt, accent: this.accent, dim: this.over ? 0.25 : 0, herd: this.herd, flag: this.flag, ghost: this.ghost, marked: this.marked ?? -1 });
       else if (problem.textContent !== view.error) problem.textContent = view.error;
+      this.pull(dt);
       const { skill, recovering } = this.sim.state, doing = this.over ? "" : skill === "flip" ? "flip" : skill === "getup" ? "getting up" : recovering ? "catching itself" : "";
       this.doing.hidden = !doing;
       if (this.doing.textContent !== doing) this.doing.textContent = doing;
@@ -539,7 +609,13 @@
       canvas.classList.toggle("placing", Boolean(lane.ghost) || index >= 0);
     };
     canvas.addEventListener("pointerleave", () => { if (!drag) { lane.ghost = null; lane.marked = -1; } });
-    const finish = () => { lane.ghost = null; lane.marked = -1; drag = null; aim.toggleAttribute("hidden", true); canvas.classList.remove("turning"); };
+    // With the mouse set to Grab: the body, or a crate if no tool is chosen.
+    const grabAt = event => {
+      if (state.mouse !== "grab" || lane.over) return null;
+      const hit = view.pick(event.clientX, event.clientY);
+      return hit && (hit.part !== undefined || (!state.tool && lane.sim.obstacles[hit.obstacle]?.mass > 0)) ? hit : null;
+    };
+    const finish = () => { lane.drop(); lane.ghost = null; lane.marked = -1; drag = null; aim.toggleAttribute("hidden", true); canvas.classList.remove("turning"); };
 
     // One finger up or down on the background scrolls the page; on the body, or with two fingers, it does not.
     canvas.addEventListener("touchstart", event => {
@@ -552,6 +628,8 @@
       fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       canvas.setPointerCapture(event.pointerId);
       if (fingers.size === 2) { finish(); spread = gap(); return; }
+      const held = grabAt(event);
+      if (held) { finish(); lane.grab(held, event.clientX, event.clientY); return; }
       const hit = lane.over ? null : bodyAt(event);
       if (hit) {
         const centre = view.parts[hit.part].pos;
@@ -571,8 +649,12 @@
         const now = gap();
         if (spread > 0) zoomAll(now / spread);
         spread = now;
+      } else if (lane.grip) {
+        lane.grip.x = event.clientX;
+        lane.grip.y = event.clientY;
       } else if (!drag) {
-        const body = !lane.over && Boolean(bodyAt(event));
+        const body = !lane.over && Boolean(bodyAt(event) || grabAt(event));
+        canvas.classList.toggle("grabs", state.mouse === "grab");
         canvas.classList.toggle("aiming", body);
         if (drawable.obstacles && !body) hover(event);
         else { lane.ghost = null; lane.marked = -1; }
@@ -600,7 +682,7 @@
       }
       finish();
     });
-    canvas.addEventListener("pointercancel", event => { fingers.delete(event.pointerId); finish(); });
+    for (const name of ["pointercancel", "lostpointercapture"]) canvas.addEventListener(name, event => { fingers.delete(event.pointerId); if (name === "pointercancel" || lane.grip) finish(); });
     canvas.addEventListener("wheel", event => {
       event.preventDefault();
       zoomAll(Math.exp(-clamp(event.deltaY, -60, 60) * 0.004));
@@ -674,6 +756,7 @@
     const brains = shownBrains();
     document.getElementById("walk-mode").classList.toggle("comparing", state.compare);
     while (made.length < brains.length) made.push(new Lane());
+    lanes.forEach(lane => lane.drop());
     lanes = made.slice(0, brains.length);
     lanes.forEach((lane, i) => { lane.brain = brains[i]; });
     $("lanes").replaceChildren(...lanes.map(lane => lane.root));
@@ -848,6 +931,9 @@
     $("camera").hidden = !commandable() || !drawable.follow;
     for (const lane of lanes) lane.view.follow = commandable() && state.camera === "behind" ? "heading" : "fixed";
     press("cameras", value => value === state.camera);
+    press("mouse", value => value === state.mouse);
+    $("kick-hint").textContent = state.mouse === "grab" ? (touch ? "Set Mouse to Kick to tap it." : "Or press K.") : touch ? "Or tap the body where you want." : "Or press K, or click the body.";
+    for (const { root } of lanes) root.querySelector(".view-hint").textContent = `${state.mouse === "grab" ? "Drag the body to hold, lift or throw it. " : ""}Drag the background to look around${state.mouse === "grab" ? "" : ", scroll or pinch to zoom"}`;
     $("commands").hidden = !commandable();
     document.getElementById("walk-mode").classList.toggle("commandable", commandable());
     if (!commandable()) return;
@@ -1609,7 +1695,6 @@
   for (const button of $("creatures").children) button.append(document.createElement("small"));
   if (matchMedia("(pointer: coarse)").matches) {
     $("turn-hint").textContent = "Hold to turn";
-    $("kick-hint").textContent = "Or tap the body where you want.";
     document.getElementById("body-lane").content.querySelector(".lying").textContent = "Down. Tap Get up.";
   }
   fillButtons("presets", PRESETS);
@@ -1647,6 +1732,14 @@
     for (const { view } of lanes) Object.assign(view, { yawTo: 0.52, pitchTo: 0.21 });   // undo what the visitor turned
     try { localStorage.setItem(CAMERA, value); } catch { /* it works, but is not remembered */ }
   });
+  choose("mouse", value => {
+    state.mouse = value;
+    lanes.forEach(lane => lane.drop());
+    try { localStorage.setItem(MOUSE, value); } catch { /* it works, but is not remembered */ }
+  });
+  const dropAll = () => lanes.forEach(lane => lane.drop());
+  addEventListener("blur", dropAll);
+  document.addEventListener("visibilitychange", dropAll);
   choose("auto-getup", value => {
     state.autoGetUp = value === "on";
     try { localStorage.setItem(GET_UP, value); } catch { /* it works, but is not remembered */ }
@@ -1783,6 +1876,9 @@
       resumeTraining();
       refresh();
     },
-    leave: holdTraining,
+    leave() {
+      dropAll();
+      return holdTraining();
+    },
   });
 })();
