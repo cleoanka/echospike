@@ -115,6 +115,7 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 #walk-mode .vitals dl { grid-template-columns: repeat(4, auto); }
 #walk-mode:not(.comparing) .vitals dl:has([data-falls]:not([hidden])) { grid-template-columns: repeat(3, 1fr); }
+#walk-mode:not(.comparing) .vitals dl:has([data-flips]:not([hidden])) { grid-template-columns: repeat(4, auto); }
 #walk-mode.comparing .vitals dl { grid-template-columns: repeat(2, 1fr); }
 dt { color: var(--muted); font-size: 13px; }
 dd { font-size: 24px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; white-space: nowrap; }

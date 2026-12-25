@@ -66,6 +66,10 @@ After a fall it stood again within 6 s in 69% of the cases, against 27%. It pays
 
 <img src="assets/live_getup.png" width="100%" alt="From lying on the ground to standing in about three seconds: roll over, prop on an arm, lunge, stand">
 
+**It does a backflip.** Press *Flip*: it stops if it is moving, jumps, turns over backwards and walks on. A third spiking brain does this without any outside force. It landed in 72 of 72 unseen tries, ordered while standing, walking and running, and 71 times it was still up 9 s later. It learned this on normal ground only: on ice, with 10 kg on its back or with weak muscles it never landed.
+
+<img src="assets/live_flip.png" width="100%" alt="The backflip: crouch, swing the arms, jump, upside down in the air, land on both feet">
+
 **The dog has both kinds of brain.** The default one was trained like the human, with rewards for a foot path and an order of footfalls but no recorded animal movement; it follows speed orders up to 3.5 m/s and turns. In 48 unseen runs per case it never fell undisturbed, and stayed up after an 80% kick in 100% at 1.2 m/s and 94% at 3 m/s, after a full one in 96% and 81%. Its spine, neck and tail move with the stride. If it does go down it gets up with a second spiking brain: in 416 unseen tries, half of them laid on the back or belly first, it stood up and walked on every time. The evolved one stays selectable.
 
 <img src="assets/live_dogup.png" width="100%" alt="The dog rises from its side: chest and front legs first, then the hindquarters">

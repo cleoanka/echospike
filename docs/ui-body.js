@@ -13,6 +13,7 @@
   const FULL_DRAG = 180;                            // pixels for the strongest kick
   const KICK_SPEED = 1.2;                           // m/s that the strongest kick gives the whole body
   const PAN = 3;                                    // m/s the view moves along while a held body is pulled over its edge
+  const FLIPPING = { slowing: "slowing down to flip", ready: "getting ready to flip", air: "in the air", landing: "landing", landed: "landed", failed: "missed the landing" };
   const WALK_FROM = 0.2, RUN_FROM = 2.2;            // m/s
   const SCALE = 12;                                 // power that fills the bar
 
@@ -150,6 +151,7 @@
       this.doing = find(".doing");
       this.lying = find(".lying");
       this.falls = this.root.querySelectorAll("[data-falls]");
+      this.flips = this.root.querySelector("[data-flips]");
       this.out = {};
       for (const el of this.root.querySelectorAll("[data-out]")) this.out[el.dataset.out] = el;
       this.bars = {};
@@ -296,6 +298,13 @@
 
     canGetUp() { return this.sim.skills.includes("getup"); }
 
+    canFlip() { return this.sim.skills.includes("flip"); }
+
+    // Standing or walking, and not in the middle of another flip
+    freeToFlip() {
+      return this.canFlip() && !this.over && !this.sim.state.down && !this.sim.held && !this.sim.flipping();
+    }
+
     isDown() { return Boolean(this.sim.state.down) && !this.over; }
 
     showAction(what, { side, strength, part, offset, impulse }) {
@@ -363,6 +372,8 @@
       for (const cell of this.falls) cell.hidden = !this.canGetUp();
       set("falls", String(this.sim.state.falls || 0));
       set("getUps", String(this.sim.state.getUps || 0));
+      this.flips.hidden = !this.canFlip();
+      set("flips", `${this.sim.state.flipsLanded || 0} of ${this.sim.state.flips || 0}`);
       unit("rate", (sum(this.recent.map(f => f.rate)) / Math.max(this.recent.length, 1)).toFixed(0), "/s");
       const cost = {};
       for (const key of ["base", "spikes", "effort"]) cost[key] = sum(this.recent.map(f => f.cost[key])) / seconds;
@@ -442,7 +453,7 @@
       if (view.ok) view.draw(this.sim, { alpha, prev: this.previous, dt, accent: this.accent, dim: this.over ? 0.25 : 0, herd: this.herd, flag: this.flag, ghost: this.ghost, marked: this.marked ?? -1 });
       else if (problem.textContent !== view.error) problem.textContent = view.error;
       this.pull(dt);
-      const { skill, recovering } = this.sim.state, doing = this.over ? "" : skill === "flip" ? "flip" : skill === "getup" ? "getting up" : recovering ? "catching itself" : "";
+      const { skill, recovering, flip } = this.sim.state, doing = this.over ? "" : FLIPPING[flip] ? FLIPPING[flip] : skill === "getup" ? "getting up" : recovering ? "catching itself" : "";
       this.doing.hidden = !doing;
       if (this.doing.textContent !== doing) this.doing.textContent = doing;
       this.lying.hidden = !this.isDown() || state.autoGetUp || skill === "getup";
@@ -889,7 +900,9 @@
     refreshCommands();
     $("getup-box").hidden = !lanes.some(lane => lane.canGetUp());
     press("auto-getup", value => (value === "on") === state.autoGetUp);
-    $("getup-hint").textContent = lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
+    const flips = lanes.some(lane => lane.canFlip());
+    $("flip").hidden = !flips;
+    $("getup-hint").textContent = flips ? "Key G gets up, key F flips. Flips need normal ground." : lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
     $("sense-hint").textContent = SENSES[state.senses];
     press("presets", value => inWorld(PRESETS.find(([key]) => key === value)[2]));
     $("obstacle-box").hidden = !drawable.obstacles || !lanes[0].sim.addObstacle;
@@ -945,7 +958,6 @@
     const { speed } = state.command;
     $("speed-value").textContent = speed < WALK_FROM ? "stand" : `${speed.toFixed(1)} m/s`;
     $("run-word").hidden = high < RUN_FROM;
-    $("flip").hidden = !sim.skills.includes("flip");
     showSpeed();
   }
 
@@ -1727,6 +1739,7 @@
   choose("creatures", showCreature);
   const getUp = () => lanes.forEach(lane => { if (lane.isDown()) lane.act("getUp"); });
   $("getup").addEventListener("click", getUp);
+  const flip = () => lanes.forEach(lane => { if (lane.freeToFlip()) lane.act("flip"); });
   choose("cameras", value => {
     state.camera = value;
     for (const { view } of lanes) Object.assign(view, { yawTo: 0.52, pitchTo: 0.21 });   // undo what the visitor turned
@@ -1778,11 +1791,12 @@
     const button = event.target.closest?.("[data-turn]");
     if (event.key.toLowerCase() === "k" && !event.repeat) kick();
     else if (event.key.toLowerCase() === "g" && !event.repeat) getUp();
+    else if (event.key.toLowerCase() === "f" && !event.repeat) flip();
     else if (event.key in TURN_KEYS && commandable()) { event.preventDefault(); steer(TURN_KEYS[event.key]); }
     else if (button && (event.key === "Enter" || event.code === "Space")) steer(Number(button.dataset.turn));
   });
   document.addEventListener("keyup", () => { if (state.command?.turn) steer(0); });
-  $("flip").addEventListener("click", () => lanes.forEach(lane => { if (!lane.over) lane.act("flip"); }));
+  $("flip").addEventListener("click", flip);
   choose("brains", brain => {
     if (brain === "yours") {
       state.tab = "train";
@@ -1860,6 +1874,7 @@
       const moved = phase >= 1;
       for (; phase >= 1; phase -= 1) for (const lane of lanes) lane.advance();
       if (moved) for (const lane of lanes) if (!lane.over) lane.readouts();
+      $("flip").disabled = !lanes.some(lane => lane.freeToFlip());
       $("getup").disabled = !lanes.some(lane => lane.isDown() && lane.sim.state.skill !== "getup");
       updateEnds(dt);
       if (outdated()) restart();

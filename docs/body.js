@@ -17,6 +17,7 @@
 //   w.push(link, point, impulse, seconds = 0.1)   N s at a world point; link 0 is the root
 //   w.kick(dir, strength)    the page's kick: strength 1 changes the body's velocity by about 1.2 m/s
 //   w.load({ ...brain, getup: secondBrain }), w.env.autoGetUp, w.env.getUp = true   see lie() below
+//   w.load({ ...brain, flip: thirdBrain }), w.env.startFlip = true   see leap() below; the orders are 0 until it is over
 //   w.tip(direction, angle, spin)   start in mid-fall: lean towards a direction (radians, 0 forward, + right)
 //   w.fallen(), w.position (x y z of the root), w.effort (summed |torque| in N m of the last substep)
 //   w.env                    gravity, friction, strength, wind, sag, terrain, assist (0..1), and the orders speed (m/s), turn (rad/s), flip (0 or 1)
@@ -444,7 +445,7 @@
     let slip = 0; // metres the feet slid under load, weighted by the load
     const pushes = Array.from({ length: 8 }, () => ({ left: 0, link: 0, at: new Float64Array(3), f: new Float64Array(3) }));
     // strength scales the muscles, cargo is kg on the back, wind N sideways, sag the delay of the senses in s
-    const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, clutter: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false,
+    const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, clutter: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false, startFlip: false,
                   pushGap: cfg.pushGap, spikeCost: cfg.spikeCost, pushes: 0, assist: 0, numb: false,
                   tilt: 0, nx: 0, ny: 1, level: 0, speed: 0, turn: 0, flip: 0 };
 
@@ -1249,13 +1250,13 @@
     // what depends on the numbers of hidden neurons and of motor neurons per direction (the pool),
     // which may differ from brain to brain
     let net = { H: 0, K: 0 };
-    // the brain for walking and, if there is one, a second brain for getting up
-    const seats = [{ net, own }, { net: { H: 0, K: 0 }, own: constants() }];
+    // the brain for walking and, if there are any, one for getting up and one for the flip
+    const seats = [{ net, own }, { net: { H: 0, K: 0 }, own: constants() }, { net: { H: 0, K: 0 }, own: constants() }];
     function use(n) {
       ({ net, own } = seats[n]);
       if (!own.leak) tune();
     }
-    const forget = () => { seats[1].net.H = seats[1].net.K = 0; };
+    const forget = () => { for (const { net: other } of seats.slice(1)) other.H = other.K = 0; };
     function resize(H, K) {
       if (net.H === H && net.K === K) return;
       const M = ways * K;
@@ -1312,7 +1313,8 @@
     // for the fitness, measured only during lives in evolution
     const calmness = { on: false, jerk: 0, shake: 0, slow: new Float64Array(N), slower: new Float64Array(N), last: new Float64Array(NM) };
     const life = { rising: false, down: 0, standing: 0, falls: 0, getUps: 0, stretch: 0, stretchStart: 0, longest: 0, kickTime: -9, time: 0, distance: 0, spikes: 0, spent: 0, tilt: 0, fell: false, fallTime: 0, hertz: 1,
-                   base: 0, spikeCost: 0, effort: 0, tickSpikes: 0, pushed: false, kicks: 0, facing: 0, phase: 0 };
+                   base: 0, spikeCost: 0, effort: 0, tickSpikes: 0, pushed: false, kicks: 0, facing: 0, phase: 0,
+                   flip: null, flipTime: 0, aloft: 0, turned: 0, over: false, flips: 0, flipsLanded: 0 };
     const push0 = { link: 0, point: new Float64Array(3), impulse: new Float64Array(3) };
     let rng = 0, nextPush = 0, steps = 0, nFired = 0, startX = 0, work = 0, stand = 1;
     const kicked = []; // times of kicks that are not yet survived
@@ -1375,7 +1377,9 @@
       life.kickTime = -9;
       life.down = life.standing = life.falls = life.getUps = life.stretch = life.stretchStart = life.longest = 0;
       life.rising = false;
-      env.getUp = false;
+      life.flip = null;
+      life.flips = life.flipsLanded = 0;
+      env.getUp = env.startFlip = false;
       stand = base[1];
       if (obs.n > 0) {
         obs.n = 0;
@@ -1630,8 +1634,62 @@
       calm();
     }
 
+    // A flip, for a body with a brain for it: "slowing" until it stands still, then that brain takes over,
+    // "ready" until it is well off the ground, "air", and "landing" from the first touch until it has stood
+    // for half a second: then "landed", or "failed" if it fell or did not turn over in the air. Both are
+    // kept for a second.
+    const FLIP = { order: 1.6, hop: 0.09, soonest: 1.2, longest: 4, turn: 5.5 }; // s and rad
+    const inFlip = () => life.flip === "ready" || life.flip === "air" || life.flip === "landing";
+    function leap() {
+      const before = life.flip;
+      if (env.startFlip) {
+        env.startFlip = false;
+        if (!life.fell && !inHand() && before !== "slowing" && !inFlip()) begin("slowing");
+      }
+      if (!life.flip) return;
+      life.flipTime += cfg.dtTick;
+      const high = base[0] * env.nx + base[1] * env.ny - env.level - bumps(base[0], base[2]) > 0.9 * stand;
+      let onFoot = false;
+      for (let s = 0; s < NS; s++) if (load[s] > 0) onFoot = true;
+      if (life.flip === "slowing") {
+        if (life.fell || inHand() || life.flipTime > 5) life.flip = null;
+        else {
+          life.standing = onFoot && high && life.tilt < 0.2 && vel[3] * vel[3] + vel[5] * vel[5] < 0.04 ? life.standing + cfg.dtTick : 0;
+          if (life.standing > 0.2) {
+            begin("ready");
+            life.flips++;
+            use(2);
+            calm();
+          }
+        }
+      } else if (inFlip()) {
+        const t = life.flipTime - cfg.dtTick;
+        life.aloft = onFoot ? 0 : life.aloft + cfg.dtTick;
+        if (life.flip === "ready" && life.aloft > FLIP.hop) life.flip = "air";
+        else if (life.flip === "air" && onFoot) life.flip = "landing";
+        life.turned += cfg.dtTick * (vel[0] * rot[2] + vel[1] * rot[5] + vel[2] * rot[8]);
+        if (!onFoot && rot[4] < -0.7) life.over = true;
+        life.standing = t > FLIP.soonest && high && rot[4] > 0.98 && !inHand() ? life.standing + cfg.dtTick : 0;
+        if (life.fell || life.standing > 0.49 || t > FLIP.longest) {
+          const landed = !life.fell && life.standing > 0.49 && life.over && life.turned > FLIP.turn;
+          begin(landed ? "landed" : "failed");
+          if (landed) life.flipsLanded++;
+          use(0);
+          calm();
+        }
+      } else if (life.flipTime > 1) life.flip = null;
+      env.flip = inFlip() ? max(1 - life.flipTime / FLIP.order, 0) : 0;
+      if (inFlip() || life.flip === "slowing") env.speed = env.turn = 0;
+    }
+    function begin(what) {
+      life.flip = what;
+      life.flipTime = life.aloft = life.turned = life.standing = 0;
+      life.over = false;
+    }
+
     // One tick: sense, think and move T times. A fallen body goes limp and stays in the world.
     function tick(silent) {
+      if (seats[2].net.H) leap();
       if (life.fell && seats[1].net.H) lie();
       if (obs.n > 0) carryOn();
       const alive = !life.fell || life.rising, tone = alive ? 1 : max(1 - life.down / 0.3, 0.03);
@@ -2158,13 +2216,14 @@
     engine.calm();
   }
 
-  // The brain and, if it has one, its second brain for getting up.
+  // The brain and, if it has them, its brains for getting up and for the flip.
   function loadBrains(engine, cfg, brain) {
     engine.forget();
-    if (brain.getup) {
-      engine.use(1);
-      loadBrain(engine, cfg, brain.getup);
-    }
+    [brain.getup, brain.flip].forEach((other, n) => {
+      if (!other) return;
+      engine.use(n + 1);
+      loadBrain(engine, cfg, other);
+    });
     engine.use(0);
     loadBrain(engine, cfg, brain);
   }
@@ -2740,8 +2799,10 @@
       this.silent = !found;
       this.assist = found?.assist || 0;
       this.canGetUp = !!found?.getup;
-      this.skills = [...(found?.skills || [])].filter(s => s !== "getup");
+      this.canFlip = !!found?.flip;
+      this.skills = [...(found?.skills || [])].filter(s => s !== "getup" && s !== "flip");
       if (this.canGetUp) this.skills.push("getup");
+      if (this.canFlip) this.skills.push("flip");
       this.commandRange = found?.commandRange || { speed: [0, 0], turn: [0, 0] };
       const nHidden = found?.nHidden || cfg.nHidden, motorPool = found?.motorPool || (found ? 1 : cfg.motorPool);
       this.cfg = { ...cfg, nHidden, motorPool, nMotor: cfg.motorNames.length * motorPool,
@@ -2826,7 +2887,13 @@
     // Start getting up now; without effect while standing.
     getUp() { if (this.canGetUp && this.engine.life.fell) this.engine.env.getUp = true; }
 
-    flip() { if (this.skills.includes("flip")) this.command.skill = "flip"; }
+    // Stop, flip and walk on as ordered. Says whether it will: not while down, held or already at it.
+    flip() {
+      const { life, env } = this.engine;
+      if (!this.canFlip || life.fell || this.held || env.startFlip || this.flipping()) return false;
+      return env.startFlip = true;
+    }
+    flipping() { return ["slowing", "ready", "air", "landing"].includes(this.engine.life.flip); }
 
     // Settings of the page, held within their limits.
     applyWorld() {
@@ -2868,7 +2935,6 @@
       const orders = e.own.byOrder && command; // an evolved animal takes none
       env.speed = orders ? Math.max(command.speed, Math.min(this.commandRange.speed[0], 0)) : 0; // backwards only for a brain that says it can
       env.turn = orders ? command.turn : 0;
-      env.flip = orders && command.skill === "flip" ? 1 : 0;
       const turn = this.floorTilt - env.tilt; // the floor cannot jump
       if (turn) e.setFloor(env.tilt + Math.min(Math.max(turn, -0.01), 0.01));
       if (e.obs.n > 0 && (turn || bumps !== env.terrain)) e.resettle();
@@ -2961,7 +3027,8 @@
                                   cause: life.fell && !this.canGetUp ? "fell" : null, down: life.fell, falls: life.falls,
                                   getUps: life.getUps, longest: life.longest,
                                   distance: life.distance, spikes: life.spikes, tilt: life.tilt,
-                                  kicksSurvived: life.kicks, recovering: this.recovering(), skill: life.rising ? "getup" : this.command?.skill || "move" });
+                                  kicksSurvived: life.kicks, recovering: this.recovering(), skill: life.rising ? "getup" : this.flipping() && life.flip !== "slowing" ? "flip" : "move",
+                                  flip: life.flip, flips: life.flips, flipsLanded: life.flipsLanded });
     }
   }
 
