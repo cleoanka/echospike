@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d1117">
+<meta name="description" content="Watch an evolved spiking neural network find food by sonar in a dark arena, and change its world while it runs.">
+<title>echospike live</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Ccircle cx='10' cy='16' r='4' fill='%23f4f1ff'/%3E%3Cpath d='M17 9a10 10 0 0 1 0 14M22 5a16 16 0 0 1 0 22' fill='none' stroke='%2338c6ff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header>
+  <h1>echospike</h1>
+  <p>This blind creature looks for food by sonar. Its brain is 36 spiking neurons, and every spike costs energy.</p>
+  <a href="https://github.com/cleoanka/echospike">Code and results on GitHub</a>
+</header>
+
+<main id="app">
+  <section class="bar" aria-label="Brain and playback">
+    <div class="field">
+      <div class="seg" role="group" aria-label="Brain" id="brains">
+        <button type="button" data-value="gen1">Generation 1</button>
+        <button type="button" data-value="final">Generation 70</button>
+        <button type="button" data-value="notax">Evolved with free spikes</button>
+      </div>
+      <button type="button" class="btn" id="compare" aria-pressed="false">Compare 1 and 70</button>
+    </div>
+    <p class="hint" id="brain-hint"></p>
+    <div class="field playback">
+      <button type="button" class="btn" id="pause" aria-keyshortcuts="Space">Pause</button>
+      <div class="seg" role="group" aria-label="Speed" id="speeds">
+        <button type="button" data-value="1">1x</button>
+        <button type="button" data-value="2">2x</button>
+        <button type="button" data-value="4">4x</button>
+      </div>
+      <button type="button" class="btn" id="restart">Restart</button>
+      <button type="button" class="btn" id="new-arena">New arena</button>
+    </div>
+  </section>
+
+  <div id="lanes"></div>
+
+  <section class="controls" aria-label="World and senses">
+    <div class="control">
+      <h2 id="tool-label">Place in the arena</h2>
+      <div class="seg" role="group" aria-labelledby="tool-label" id="tools">
+        <button type="button" data-value="food"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="#38c6ff"/></svg>Food</button>
+        <button type="button" data-value="obstacle"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="#1b2430" stroke="#8494a8" stroke-width="1.6"/></svg>Obstacle</button>
+        <button type="button" data-value="hazard"><svg viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="#ff7a33" stroke-width="1.6"><circle cx="8" cy="8" r="6"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4"/></g></svg>Hazard</button>
+        <button type="button" data-value="erase"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="#9aa7b6" stroke-width="1.6" stroke-dasharray="2.6 2.1"/></svg>Erase</button>
+      </div>
+      <p class="hint" id="tool-hint"></p>
+    </div>
+    <div class="control">
+      <h2 id="ear-label">Ear</h2>
+      <div class="seg" role="group" aria-labelledby="ear-label" id="ears">
+        <button type="button" data-value="intact">Normal</button>
+        <button type="button" data-value="scrambled">Scrambled timing</button>
+        <button type="button" data-value="deaf">Deaf</button>
+      </div>
+      <p class="hint" id="ear-hint"></p>
+    </div>
+    <div class="control price">
+      <h2><label for="price">Energy price per spike</label> <output id="price-value" for="price"></output></h2>
+      <div class="slider">
+        <input type="range" id="price" min="0" max="0.03" step="0.001" aria-describedby="price-hint">
+        <span class="mark" id="price-mark" aria-hidden="true"></span>
+      </div>
+      <p class="hint" id="price-hint"></p>
+    </div>
+  </section>
+</main>
+
+<p class="sr" role="status" id="status"></p>
+
+<template id="lane">
+  <article class="lane">
+    <div class="arena">
+      <canvas tabindex="0" role="application"></canvas>
+      <h2 class="lane-name"></h2>
+      <div class="ended" hidden>
+        <p class="ended-title"></p>
+        <p class="ended-note"></p>
+        <button type="button" class="btn solid"></button>
+      </div>
+    </div>
+    <div class="monitor">
+      <div class="vitals">
+        <div class="energy">
+          <div class="row"><span>Energy</span><b data-out="energy"></b></div>
+          <div class="track"><i data-bar="energy"></i></div>
+        </div>
+        <dl>
+          <div><dt>Food eaten</dt><dd data-out="eaten"></dd></div>
+          <div><dt>Time alive</dt><dd data-out="time"></dd></div>
+          <div><dt>Firing rate</dt><dd data-out="rate"></dd></div>
+        </dl>
+        <div class="spend">
+          <div class="row"><span>Energy used per second</span><b data-out="total"></b></div>
+          <div class="track"><i data-bar="base"></i><i data-bar="spikes"></i><i data-bar="damage"></i></div>
+          <ul>
+            <li class="base">Resting <b data-out="base"></b></li>
+            <li class="spikes">Spikes <b data-out="spikes"></b></li>
+            <li class="damage">Damage <b data-out="damage"></b></li>
+          </ul>
+        </div>
+      </div>
+      <div class="raster">
+        <div class="row"><span>Brain activity</span><small>each mark is one spike, newest on the right</small></div>
+        <canvas role="img" aria-label="Scrolling spikes of 4 motor and 32 hidden neurons"></canvas>
+      </div>
+    </div>
+  </article>
+</template>
+
+<script src="brains.js"></script>
+<script src="sim.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
