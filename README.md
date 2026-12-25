@@ -20,7 +20,7 @@ Both sides of the animation show the same unseen arena. It was chosen because th
 
 <img src="assets/live_ui.png" width="100%" alt="The live page: the arena on the left, energy and spikes of all 36 neurons on the right">
 
-Clone the repo and open `docs/index.html` in a browser. There is nothing to install and no server to run.
+**Try it live: [cleoanka.github.io/echospike](https://cleoanka.github.io/echospike/).** Or clone the repo and open `docs/index.html` in a browser. There is nothing to install and no server to run.
 
 Drop food, obstacles and hazards in the agent's way, scramble its hearing or make it deaf, change the price of a spike, or run generation 1 beside generation 70. The page runs the same evolved brains as the Python code; on both recorded lives it reproduces every spike.
 
