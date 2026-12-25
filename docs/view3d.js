@@ -5,6 +5,7 @@
 const MAX_PARTS = 40, MAX_JOINTS = 40, MAX_CONTACTS = 16, MAX_SPRITES = 320, MAX_SHAPES = 220;
 const FOV = 0.56, TAN = Math.tan(FOV / 2), SHADOW = 1536;
 const TRAIL_N = 150, TRAIL_LIFE = 3.6, ARROW_LIFE = 1.1, RIPPLE_LIFE = 0.85, PRINT_LIFE = 7, MAX_PRINTS = 90, RAIL_N = 13;
+const HERD = 7, TER_N = 128, CELL = 0.1;          // other bodies on the floor; heights of rough ground around the body
 const REF = 1.4;                                   // body height the constants below were tuned for
 const GLYPH_W = 64, GLYPH_H = 88, GLYPHS = '0123456789m';
 
@@ -69,8 +70,9 @@ layout(std140) uniform Frame {
   vec4 uBody;     // body light colour, floor light
   vec4 uFocus;    // centre of the lit area, reach of the body
   vec4 uN, uF;    // floor normal + level, floor forward axis + grid offset
-  vec4 uCount;    // parts, joints, contacts
+  vec4 uCount;    // parts, joints, contacts, fade into the distance
   vec4 uRight, uUp;
+  vec4 uMisc;     // shadow blur, shadow reach, fall-off of the light, lift of marks over rough ground
   vec4 uJ[${MAX_JOINTS}];   // xyz, glow
   vec4 uC[${MAX_CONTACTS}]; // xyz, strength
   vec4 uPA[${MAX_PARTS}], uPB[${MAX_PARTS}]; // capsule proxies: end + radius, end
@@ -96,7 +98,7 @@ float shadow(vec3 p, float radius, int n) {
   float a = grain(gl_FragCoord.xy) * 6.2832, sum = 0.;
   for (int i = 0; i < n; i++) {
     float r = sqrt((float(i) + .5) / float(n)), t = a + float(i) * 2.39996;
-    sum += texture(uShadow, vec3(s.xy + vec2(cos(t), sin(t)) * r * radius, s.z));
+    sum += texture(uShadow, vec3(s.xy + vec2(cos(t), sin(t)) * r * radius * uMisc.x, s.z));
   }
   return sum / float(n);
 }
@@ -165,6 +167,7 @@ void main() {
   c += body * (.002 + .007 * ao) * lum;
   c += body * mark * .11 * lum;
   if (vKind == 6) c = mix(vec3(.004), body, .04) + uKey.rgb * sh * pow(max(dot(n, h), 0.), 40.) * .10; // wet nose, claws
+  if (vKind == 8) c = mix(SKYBLUE, vec3(1.), .12) * (.07 + .24 * abs(nl)) * (.6 + .4 * sh);              // cloth of the record flag
   if (vKind == 7) c = mix(body, vec3(1.), .5) * (.35 + .95 * smoothstep(.1, .8, nv)) * lum;             // eyes
   // light from the working joints and from the feet
   for (int i = 0; i < int(uCount.y); i++) {
@@ -190,20 +193,37 @@ void main() {
   }
   c = encode(c);
   if (uPass == 1) c = mix(encode(sky(normalize(vP - uEye.xyz))), c, .85 * exp(-vH / (S * .5)));
-  o = vec4(c, 1.);
+  o = vec4(mix(c, encode(sky(normalize(vP - uEye.xyz))), uCount.w), 1.);
 }`;
 const FLOOR_VS = HEAD + `
-out vec2 vG; out vec3 vP;
+uniform highp sampler2D uHeight; uniform vec3 uGround; // rough or not, first cell
+out vec2 vG; out vec3 vP, vNorm;
+float bump(ivec2 c) { return texelFetch(uHeight, ((c % ${TER_N}) + ${TER_N}) % ${TER_N}, 0).r; }
 void main() {
-  vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
   vec3 side = cross(uF.xyz, uN.xyz), c = uFocus.xyz - uN.xyz * (dot(uFocus.xyz, uN.xyz) - uN.w);
-  vP = c + (uF.xyz * q.x + side * q.y) * 40. * uEye.w;
-  vG = vec2(dot(vP, uF.xyz) + uF.w, dot(vP, side));
+  vNorm = uN.xyz;
+  if (uGround.x < .5) {
+    vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
+    vP = c + (uF.xyz * q.x + side * q.y) * 40. * uEye.w;
+    vG = vec2(dot(vP, uF.xyz) + uF.w, dot(vP, side));
+  } else { // a mesh of heights near the body; its rim is stretched to the horizon
+    int k = gl_VertexID % 6, n = gl_VertexID / 6;
+    ivec2 a = ivec2(n % ${TER_N - 1}, n / ${TER_N - 1}) + ivec2(k == 1 || k == 3 || k == 4, k == 2 || k == 4 || k == 5), g = ivec2(uGround.yz) + a;
+    vec2 w = vec2(g) * ${CELL};
+    float keep = 1. - smoothstep(4.2, 5.8, distance(w, uFocus.xz));
+    float h = bump(g) * keep;
+    vNorm = normalize(uN.xyz + vec3(bump(g - ivec2(1, 0)) - bump(g + ivec2(1, 0)), 0., bump(g - ivec2(0, 1)) - bump(g + ivec2(0, 1))) / ${2 * CELL} * keep);
+    w += vec2(a.x == 0 ? -60. : a.x == ${TER_N - 1} ? 60. : 0., a.y == 0 ? -60. : a.y == ${TER_N - 1} ? 60. : 0.);
+    vP = vec3(w.x, (uN.w - w.x * uN.x) / uN.y, w.y);
+    vG = vec2(dot(vP, uF.xyz) + uF.w, dot(vP, side));
+    vP.y += h;
+  }
   gl_Position = uVP * vec4(vP, 1.);
 }`;
 const FLOOR_FS = HEAD + LIGHT + `
 uniform sampler2D uGlyph; uniform vec4 uRail; // ruler: place across the path, reading side, strength, digit width
-in vec2 vG; in vec3 vP;
+uniform vec3 uGround;
+in vec2 vG; in vec3 vP, vNorm;
 float line(float x, float width) {
   float w = max(fwidth(x), 1e-5), d = max(width, w * .7);
   float l = 1. - smoothstep(d - w * .7, d + w * .7, abs(fract(x + .5) - .5) * 2.);
@@ -231,22 +251,24 @@ float ruler(vec2 g, vec2 dx, vec2 dy) {
 void main() {
   float S = uEye.w;
   vec3 toEye = uEye.xyz - vP, v = normalize(toEye), foot = uFocus.xyz - uN.xyz * (dot(uFocus.xyz, uN.xyz) - uN.w);
-  float d = length(vP - foot) / S, eyeD = length(toEye) / S;
+  vec3 n = normalize(vNorm);
+  float d = length(vP - foot) / S;
   vec3 back = sky(-v);
   float fog = smoothstep(1.8, 10., d);
-  float pool = exp(-d * d * .34), sh = 1., ao = 1.;
-  if (d < 2.4) {
-    if (d < uFocus.w) ao = mix(occlusion(vP, uN.xyz), 1., smoothstep(uFocus.w * .75, uFocus.w, d));
+  float pool = exp(-d * d * uMisc.z), sh = 1., ao = 1.;
+  if (d < uMisc.y) {
+    if (d < uFocus.w) ao = mix(occlusion(vP, n), 1., smoothstep(uFocus.w * .75, uFocus.w, d));
     // the penumbra widens with the distance to whatever throws it
     float near = 1e3;
     for (int i = 0; i < int(uCount.z); i++) near = min(near, distance(vP, uC[i].xyz) / S);
-    sh = shadow(vP + uN.xyz * .004 * S, mix(.0035, .02, clamp(min(near, d) * 1.1, 0., 1.)), 18);
+    sh = shadow(vP + n * (uGround.x > .5 ? .012 : .004) * S, mix(.0035, .02, clamp(min(near, d) * 1.1, 0., 1.)), 18);
   }
-  float k = max(dot(uN.xyz, uSun.xyz), 0.);
+  float k = max(dot(n, uSun.xyz), 0.), relief = k / max(dot(uN.xyz, uSun.xyz), .1);
+  relief *= relief; k *= relief;
   vec3 c = vec3(.0011, .0018, .0036) + vec3(.0036, .0046, .0072) * uKey.rgb * uBody.w * k * pool * mix(.06, 1., sh);
   c += uBody.rgb * .007 * exp(-d * d * 1.6) * uKey.w;
   c *= mix(.32, 1., ao);
-  float lit = (.35 + .65 * sh) * mix(.5, 1., ao);
+  float lit = (.35 + .65 * sh) * mix(.5, 1., ao) * relief;
   float far = exp(-d * .30);
   c += vec3(.012, .019, .032) * grid(vG * 2., .006) * far * .55 * lit;
   c += vec3(.024, .038, .064) * grid(vG, .008) * far * lit;
@@ -258,7 +280,7 @@ void main() {
     vec3 q = uC[i].xyz - vP; c += SKYBLUE * uC[i].w * exp(-dot(q, q) / (S * S) * 55.) * .045 * uKey.w;
   }
   c = mix(c, back, fog);
-  float mirror = (.10 + .5 * pow(1. - max(dot(v, uN.xyz), 0.), 4.)) * (1. - fog);
+  float mirror = (.10 + .5 * pow(1. - max(dot(v, uN.xyz), 0.), 4.)) * (1. - fog) * step(uGround.x, .5);
   o = vec4(encode(c), 1.) * (1. - mirror);
 }`;
 const SKY_VS = HEAD + `
@@ -278,6 +300,7 @@ void main() {
   if (iKind.x < .5) p += (uRight.xyz * vQ.x + uUp.xyz * vQ.y) * iPos.w + normalize(uEye.xyz - p) * .12 * uEye.w;
   else if (iKind.x > 2.5) p += (vQ.x * (f * cos(iKind.z) + s * sin(iKind.z)) + vQ.y * iKind.w * (s * cos(iKind.z) - f * sin(iKind.z))) * iPos.w + uN.xyz * .002;
   else p += (f * vQ.x + s * vQ.y) * iPos.w + uN.xyz * .003;
+  if (iKind.x > .5) p += normalize(uEye.xyz - p) * uMisc.w;
   gl_Position = uVP * vec4(p, 1.);
 }`;
 const SPRITE_FS = HEAD + `
@@ -285,6 +308,7 @@ in vec2 vQ; flat in vec4 vC; flat in vec2 vK; out vec4 o;
 void main() {
   float r = length(vQ), a;
   if (r > 1.) discard;
+  if (vK.x > 3.5) { o = vec4(0., 0., 0., (1. - r * r) * (1. - r * r) * vC.a); return; } // soft shade under a distant body
   if (vK.x < 1.5 && vK.x > .5) { // ripple: thin leading ring with a soft wake
     float t = vK.y, w = max(fwidth(r), .012), e = r - t;
     a = exp(-e * e / (w * w * 3.)) + (e < 0. ? .30 * exp(e * 9.) : 0.) * smoothstep(0., .2, r);
@@ -522,17 +546,136 @@ function face(style, parts, head, F, N, side, out) {
 
 const floorOf = sim => sim.floor ? { tilt: sim.floor.tilt, point: [...sim.floor.point] } : { tilt: sim.floorTilt || 0, point: [0, 0, 0] };
 
+
 const studies = new Map();                         // one study per kind of body, taken from its starting pose
 
+// One drawn body: its blended pose, its looks and how it feels. The view itself is the main one, herd members are the others.
+class Figure {
+  constructor() { this.parts = []; this.joints = []; this.extras = []; this.rest(); }
+  rest() { this.body = null; this.loads = []; this.fall = 0; this.down = 0; this.held = 0; this.lastTime = -1; this.last = null; }
+  forget() { this.rest(); }
+
+  // Takes the state of a simulation; returns the time that passed for the body, which may run faster than the clock.
+  follow(sim, prev, alpha, dt, place) {
+    const st = sim.state || { time: 0, alive: true, tilt: 0 }, kind = (sim.bodyKey || '') + '/' + sim.parts.length;
+    if (kind !== this.kind || st.time < this.lastTime - 1e-6 || (this.last && dist(this.last, sim.com) > 3)) this.forget();
+    const passed = this.lastTime < 0 ? 0 : st.time - this.lastTime;
+    this.lastTime = st.time; this.kind = kind; this.last = [...sim.com];
+    this.pose(sim, prev, alpha === undefined ? 1 : clamp(alpha, 0, 1));
+    this.settle(sim, st, dt, place);
+    return passed > 0 ? passed : dt;
+  }
+
+  // Blends the last two ticks into this.parts, this.joints and this.com.
+  pose(sim, prev, a) {
+    const ok = prev && prev.parts.length === sim.parts.length && dist(prev.com, sim.com) < 0.6 && !(sim.state && prev.time > sim.state.time);
+    this.parts = sim.parts.slice(0, MAX_PARTS).map((p, i) => {
+      const s = shapeOf(p), q = ok ? prev.parts[i] : p;
+      return { r: s.r, core: s.core, taper: 0, shape: p.shape, role: p.role, side: p.side || 0, pos: lerp3(q.pos, p.pos, a), quat: nlerp(q.quat, p.quat, a) };
+    });
+    this.joints = [];
+    sim.joints.forEach((j, i) => {                 // hinges that share a place (hip and hip roll) are one visible joint
+      const q = ok && prev.joints && prev.joints[i] || j, pos = lerp3(q.pos, j.pos, a), load = mix(q.load || 0, j.load || 0, a);
+      const same = this.joints.find(k => dist(k.pos, pos) < 0.004);
+      if (same) same.load = Math.max(same.load, load);
+      else if (this.joints.length < MAX_JOINTS) this.joints.push({ pos, load });
+    });
+    const now = floorOf(sim), old = ok && prev.floor || now;
+    this.floor = { tilt: mix(old.tilt, now.tilt, a), point: lerp3(old.point, now.point, a) };
+    this.com = ok ? lerp3(prev.com, sim.com, a) : [...sim.com];
+  }
+
+  settle(sim, st, dt, place) {
+    // the floor turns about a point under the body; the grid keeps its place at that point
+    const { tilt, point } = this.floor, F = [Math.cos(tilt), Math.sin(tilt), 0], N = [-Math.sin(tilt), Math.cos(tilt), 0];
+    this.slide = this.body ? this.slide + dot(point, this.F) - dot(point, F) : dot(point, [1, 0, 0]) - dot(point, F);
+    this.F = F; this.N = N; this.level = dot(point, N);
+    if (place) {                                   // a guest: its own path, on the floor of the main body
+      const by = [0, (place.level - this.level) / N[1], place.side];
+      for (const p of [...this.parts, ...this.joints]) p.pos = add(p.pos, by);
+      this.com = add(this.com, by); this.level = place.level;
+    }
+    if (!this.body) {                              // first frame of a run
+      let b = studies.get(this.kind);
+      if (!b || st.time < 0.1) { b = study(sim, this.parts, this.joints, this.com, F, N, this.level); if (st.time < 0.1 || !studies.has(this.kind)) studies.set(this.kind, b); }
+      this.body = b; this.size = b.size; this.scale = b.scale;
+    }
+    const B = this.body;
+    this.parts.forEach((p, i) => { p.taper = B.tapers[i] || 0; });
+    this.extras = B.extra.map(e => { const p = this.parts[e.part]; return { ...e, pos: add(p.pos, rotate(p.quat, e.at)), quat: qmul(p.quat, e.quat) }; });
+    this.held = mix(this.held, st.alive === false ? 0 : clamp(sim.assist || 0, 0, 1), ease(dt, 5));
+    const S = this.scale;
+    const warn = st.alive === false ? (st.cause === 'starved' ? 0.2 : 1) : 0.55 * smooth(0.55, 1.15, st.tilt || 0);
+    this.fall = mix(this.fall, warn, ease(dt, 4));
+    this.down = mix(this.down || 0, st.alive === false ? 1 : 0, ease(dt, 2.5));
+    this.loads = this.joints.map((j, i) => mix(this.loads[i] || 0, 1 - Math.exp(-3 * clamp(j.load, 0, 1)), ease(dt, 16)));
+  }
+
+  nearest(pos) {
+    let best = Infinity, at = 0;
+    this.parts.forEach((p, i) => {
+      const d = gap(p, pos);
+      if (d < best) { best = d; at = i; }
+    });
+    return at;
+  }
+
+  onAxis(p, pos) { const l = toLocal(p, pos); return add(p.pos, rotate(p.quat, l.map((x, i) => clamp(x, -p.core[i], p.core[i])))); }
+
+  // Writes what the shaders know about this body into a frame: colours, joints and occlusion proxies.
+  light(g, dim, accent, quiet = 1) {
+    const { fall, down } = this, lum = (1 - 0.72 * dim) * (1 - 0.5 * down) * quiet, key = lerp3(KEY, KEY_FALL, fall).map(x => x * (1 - 0.6 * dim) * (1 - 0.55 * down) * quiet);
+    this.tint = lerp3(accent === null || accent === undefined ? VIOLET : fromHue(accent), ORANGE, fall); this.lum = lum;
+    g[35] = this.scale; g[39] = fall; g.set([...key, lum, ...this.tint, (1 + 0.8 * down) / (1 - 0.55 * down)], 40);
+    g[60] = this.parts.length; g[61] = this.joints.length; g[62] = 0; g[63] = 0;
+    const J = 76, A = J + 4 * (MAX_JOINTS + MAX_CONTACTS), Z = A + 4 * MAX_PARTS;
+    this.joints.forEach((j, i) => g.set([...j.pos, Math.pow(this.loads[i], 1.3)], J + i * 4));
+    this.parts.forEach((p, i) => {
+      const long = p.core.indexOf(Math.max(...p.core)), axis = [0, 0, 0]; axis[long] = p.core[long];
+      const half = rotate(p.quat, axis), rad = p.r + (p.core[0] + p.core[1] + p.core[2] - p.core[long]) / 2;
+      g.set([...add(p.pos, half, -1), rad], A + i * 4); g.set(add(p.pos, half), Z + i * 4);
+    });
+  }
+
+  // Writes the shapes to draw into the instance buffer, starting at a given slot; returns how many.
+  shapes(I, first) {
+    const B = this.body, S = this.scale; let k = 0;
+    const put = (pos, rad, q, core, kind, m) => { if (k < MAX_SHAPES) I.set([...pos, rad, ...q, ...core, kind, ...m], 16 * (first + k++)); };
+    const coat = role => B.style === 'raptor' ? +['torso', 'pelvis', 'tail', 'neck'].includes(role) : B.style === 'dog' || B.style === 'kangaroo' ? 2 * ['torso', 'pelvis', 'neck', 'tail'].includes(role)
+      : B.style === 'caterpillar' ? 3 * ['segment', 'torso'].includes(role) : 4 * (role === 'torso');
+    this.parts.forEach((p, i) => {
+      const shade = HUB.has(p.role) && p.role !== 'foot' ? 1.1 : p.side < 0 ? 0.8 : 1.15;
+      if (!B.clawed.has(i)) put(p.pos, p.r, p.quat, p.core, p.role === 'head' && B.visor ? 2 : 0, [shade, 0, p.taper, coat(p.role)]);
+    });
+    for (const e of this.extras) put(e.pos, e.r, e.quat, e.core, e.kind, [1.1, 0, e.taper, 0]);
+    const link = (a, b, rad, shade = 0.6) => {                  // a dark connector that belongs to no physical part
+      const d = sub(b, a), l = Math.hypot(...d);
+      if (l > 1e-4) put(lerp3(a, b, 0.5), rad, fromY([d[0] / l, d[1] / l, d[2] / l]), [0, l / 2, 0], 5, [shade, 0, 0, 0]);
+    };
+    for (const t of B.ties) { const p = this.parts[t.i], a = add(p.pos, rotate(p.quat, [0, t.y, 0])); link(a, this.onAxis(this.parts[t.hub], a), t.r, 1); }
+    const head = this.parts.find(p => p.role === 'head');
+    if (B.neck) link(head.pos, this.onAxis(this.parts[B.neck.i], head.pos), B.neck.r);
+    this.joints.forEach((j, i) => {
+      const { limb, r: rad, flush, links } = B.pins[i] || { limb: -1, links: [] };
+      if (limb >= 0) put(j.pos, rad * (flush ? 0.42 : 0.72), this.parts[limb].quat, [0, 0, rad * (flush ? 0.66 : 0.55)], 4, [1, Math.pow(this.loads[i], 1.2), 0, 0]);
+      for (const l of links) link(j.pos, this.onAxis(this.parts[l.i], j.pos), l.r);
+    });
+    return k;
+  }
+}
+
 /* ---------- renderer ---------- */
-class BodyView {
+class BodyView extends Figure {
+  static features = { herd: HERD, flag: true, terrain: true };
+
   constructor(canvas, opts = {}) {
+    super();
     this.canvas = canvas;
     this.reducedMotion = !!opts.reducedMotion;
     this.ok = false; this.error = '';
     this.yaw = this.yawTo = 0.52; this.pitch = this.pitchTo = 0.21; this.zoomNow = this.zoomTo = 1;
-    this.frame = new Float32Array(72 + 4 * (MAX_JOINTS + MAX_CONTACTS + 2 * MAX_PARTS));
-    this.parts = []; this.extras = []; this.arrows = [];
+    this.frame = new Float32Array(76 + 4 * (MAX_JOINTS + MAX_CONTACTS + 2 * MAX_PARTS));
+    this.arrows = []; this.herd = []; this.shown = [];
     this.forget();
     let gl = null;
     try { gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance' }); } catch (e) { /* reported below */ }
@@ -565,8 +708,8 @@ class BodyView {
         gl.deleteShader(a); gl.deleteShader(b);
         gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'Frame'), 0);
         const u = {};
-        for (const n of ['uPass', 'uShadow', 'uTan', 'uCol', 'uTip', 'uDir', 'uGlyph', 'uRail']) u[n] = gl.getUniformLocation(p, n);
-        gl.useProgram(p); if (u.uShadow) gl.uniform1i(u.uShadow, 0); if (u.uGlyph) gl.uniform1i(u.uGlyph, 1);
+        for (const n of ['uPass', 'uShadow', 'uTan', 'uCol', 'uTip', 'uDir', 'uGlyph', 'uRail', 'uHeight', 'uGround']) u[n] = gl.getUniformLocation(p, n);
+        gl.useProgram(p); if (u.uShadow) gl.uniform1i(u.uShadow, 0); if (u.uGlyph) gl.uniform1i(u.uGlyph, 1); if (u.uHeight) gl.uniform1i(u.uHeight, 2);
         return { p, u };
       };
       this.pBody = program(BODY_VS, BODY_FS); this.pFloor = program(FLOOR_VS, FLOOR_FS); this.pSky = program(SKY_VS, SKY_FS);
@@ -583,8 +726,16 @@ class BodyView {
 
       this.vEmpty = vao();
       this.vBody = vao(); buffer(AB, shape.v, ST); attribs(6, [[0, 3, 0], [1, 3, 3]]); buffer(EB, shape.idx, ST); this.nBody = shape.idx.length;
-      this.inst = new Float32Array(16 * MAX_SHAPES);
-      this.bInst = buffer(AB, this.inst.byteLength, DY); attribs(16, [[2, 4, 0], [3, 4, 4], [4, 4, 8], [5, 4, 12]], 1);
+      this.inst = new Float32Array(16 * MAX_SHAPES * (HERD + 1));
+      const slot = i => attribs(16, [2, 3, 4, 5].map(n => [n, 4, 4 * (n - 2) + 16 * MAX_SHAPES * i]), 1);
+      this.bInst = buffer(AB, this.inst.byteLength, DY); slot(0);
+      // a coarser mesh for shadows and for the herd
+      const small = shapeMesh(4), bSmall = buffer(AB, small.v, ST); this.nSmall = small.idx.length; this.vSmall = []; let bIdx = null;
+      for (let i = 0; i <= HERD; i++) {
+        this.vSmall.push(vao()); gl.bindBuffer(AB, bSmall); attribs(6, [[0, 3, 0], [1, 3, 3]]);
+        if (bIdx) gl.bindBuffer(EB, bIdx); else bIdx = buffer(EB, small.idx, ST);
+        gl.bindBuffer(AB, this.bInst); slot(i);
+      }
       this.vSprite = vao(); this.sprites = new Float32Array(12 * MAX_SPRITES);
       this.bSprite = buffer(AB, this.sprites.byteLength, DY); attribs(12, [[0, 4, 0], [1, 4, 4], [2, 4, 8]], 1);
       this.vTrail = vao(); this.strip = new Float32Array(5 * 2 * (TRAIL_N + 1 + 4 * RAIL_N));
@@ -592,6 +743,11 @@ class BodyView {
       this.vArrow = vao(); buffer(AB, arrow.v, ST); attribs(4, [[0, 4, 0]]); buffer(EB, arrow.idx, ST); this.nArrow = arrow.idx.length;
       gl.bindVertexArray(null);
       this.bFrame = buffer(gl.UNIFORM_BUFFER, this.frame.byteLength, DY); gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrame);
+      this.frames = Array.from({ length: HERD }, () => new Float32Array(this.frame.length));
+      this.bFrames = this.frames.map(() => buffer(gl.UNIFORM_BUFFER, this.frame.byteLength, DY));
+      this.heights = new Float32Array(TER_N * TER_N); this.cells = null;
+      this.tHeight = gl.createTexture(); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tHeight); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32F, TER_N, TER_N);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
       this.tShadow = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.tShadow);
       gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW, SHADOW);
@@ -618,7 +774,7 @@ class BodyView {
   }
 
   // Clears everything that depends on earlier frames; used when a run starts again.
-  forget() { this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.loads = []; this.weight = 0; this.down = 0; this.held = 0; this.rail = null; this.fall = 0; this.focus = null; this.track = null; this.lastTime = -1; this.arrows.length = 0; }
+  forget() { this.rest(); this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.weight = 0; this.rail = null; this.focus = null; this.track = null; if (this.arrows) this.arrows.length = 0; }
 
   resize() {
     const c = this.canvas, d = Math.min(window.devicePixelRatio || 1, 2);
@@ -653,57 +809,67 @@ class BodyView {
     if (!this.ok || !sim) return;
     this.resize();
     const { prev = null, accent = null } = opts, dim = clamp(opts.dim || 0, 0, 1), dt = clamp(opts.dt === undefined ? 1 / 60 : opts.dt, 0, 0.1);
-    const st = sim.state || { time: 0, alive: true, tilt: 0 };
-    const kind = (sim.bodyKey || '') + '/' + sim.parts.length;
-    if (kind !== this.kind || st.time < this.lastTime - 1e-6 || (this.track && dist(this.track.com, sim.com) > 3)) this.forget();
-    const passed = this.lastTime < 0 ? 0 : st.time - this.lastTime;   // the body's own time, which may run faster than the clock
-    this.lastTime = st.time; this.kind = kind;
-    this.pose(sim, prev, opts.alpha === undefined ? 1 : clamp(opts.alpha, 0, 1));
-    this.animate(sim, st, dt, passed > 0 ? passed : dt);
+    const st = sim.state || { time: 0, alive: true, tilt: 0 }, passed = this.follow(sim, prev, opts.alpha, dt);
+    const guests = (opts.herd || []).slice(0, HERD).filter(h => h && h.sim);
+    while (this.herd.length < guests.length) this.herd.push(new Figure());
+    guests.forEach((h, i) => this.herd[i].follow(h.sim, h.prev, opts.alpha, dt, { side: h.side || 0, level: this.level }));
+    this.guests = guests.length;
+    this.survey(sim, guests);
+    this.animate(sim, st, dt, passed);
     this.camera(dt);
+    this.gather(guests);
+    this.flag = Number.isFinite(opts.flag) ? opts.flag : null; this.clock = (this.clock || 0) + dt;
     this.fill(dim, accent);
     this.render();
   }
 
-  // Blends the last two ticks into this.parts, this.joints and this.com.
-  pose(sim, prev, a) {
-    const ok = prev && prev.parts.length === sim.parts.length && dist(prev.com, sim.com) < 0.6 && !(sim.state && prev.time > sim.state.time);
-    this.parts = sim.parts.slice(0, MAX_PARTS).map((p, i) => {
-      const s = shapeOf(p), q = ok ? prev.parts[i] : p;
-      return { r: s.r, core: s.core, taper: 0, shape: p.shape, role: p.role, side: p.side || 0, pos: lerp3(q.pos, p.pos, a), quat: nlerp(q.quat, p.quat, a) };
+  // Rough ground: heights above the flat floor, kept in a texture that wraps around as the body walks. Every lane shows the ground its own body feels.
+  survey(sim, guests) {
+    const rough = s => s.heightAt && s.terrain > 0;
+    this.rough = !!rough(sim);
+    if (!this.rough) { this.cells = null; return; }
+    const { N, level } = this, flat = x => (level - x * N[0]) / N[1];
+    const lanes = [{ sim, side: 0 }, ...guests.filter(h => rough(h.sim)).map(h => ({ sim: h.sim, side: h.side || 0 }))].sort((a, b) => a.side - b.side);
+    const own = (l, x, z) => { const f = floorOf(l.sim), t = Math.tan(f.tilt); return l.sim.heightAt(x, z - l.side) - (f.point[1] + (x - f.point[0]) * t); };
+    this.bump = (x, z) => {
+      let i = 0;
+      while (i < lanes.length - 2 && z > lanes[i + 1].side) i++;
+      const a = lanes[i], b = lanes[i + 1];
+      if (!b || z <= a.side || a.side === b.side) return own(a, x, z);
+      const t = smooth(0.3, 0.7, (z - a.side) / (b.side - a.side));
+      return t <= 0 ? own(a, x, z) : t >= 1 ? own(b, x, z) : mix(own(a, x, z), own(b, x, z), t);
+    };
+    this.flat = flat;
+    const i0 = Math.round(this.com[0] / CELL) - TER_N / 2, k0 = Math.round(this.com[2] / CELL) - TER_N / 2, wrap = i => ((i % TER_N) + TER_N) % TER_N;
+    const key = lanes.map(l => l.side).join() + '/' + sim.terrain;
+    let old = this.cells;
+    if (old && old.key === key) for (let n = 0; n < 6 && old; n++) {   // spot checks notice a new seed or strength
+      const i = old.i0 + 1 + Math.floor(Math.random() * (TER_N - 2)), k = old.k0 + 1 + Math.floor(Math.random() * (TER_N - 2));
+      if (Math.abs(this.heights[wrap(k) * TER_N + wrap(i)] - this.bump(i * CELL, k * CELL)) > 1e-3) old = null;
+    } else old = null;
+    if (old && old.i0 === i0 && old.k0 === k0) return;
+    for (let k = k0; k < k0 + TER_N; k++) for (let i = i0; i < i0 + TER_N; i++) {
+      if (old && i >= old.i0 && i < old.i0 + TER_N && k >= old.k0 && k < old.k0 + TER_N) continue;
+      this.heights[wrap(k) * TER_N + wrap(i)] = this.bump(i * CELL, k * CELL);
+    }
+    this.cells = { i0, k0, key }; this.fresh = true;
+  }
+
+  // The point of the ground straight above or below a point.
+  onGround(p) { const N = this.N; return this.rough ? [p[0], this.flat(p[0]) + this.bump(p[0], p[2]), p[2]] : add(p, N, this.level - dot(p, N)); }
+
+  // Which herd members are worth drawing, and how far they have faded.
+  gather(guests) {
+    const { eye, r, u, f, aspect, d } = this.cam;
+    this.shown = guests.map((h, i) => ({ h, fig: this.herd[i] })).filter(m => {
+      const c = sub(m.fig.com, eye), R = 0.6 * Math.hypot(m.fig.body.length, m.fig.body.height), z = dot(c, f), away = dist(m.fig.com, this.com) / this.scale;
+      m.fade = smooth(5, 10, away); m.away = away * this.scale + R;
+      return m.fade < 0.98 && z > Math.max(0.4 * d, R) && Math.abs(dot(c, r)) < z * TAN * aspect + R * 1.2 && Math.abs(dot(c, u)) < z * TAN + R * 1.2;
     });
-    this.joints = [];
-    sim.joints.forEach((j, i) => {                 // hinges that share a place (hip and hip roll) are one visible joint
-      const q = ok && prev.joints && prev.joints[i] || j, pos = lerp3(q.pos, j.pos, a), load = mix(q.load || 0, j.load || 0, a);
-      const same = this.joints.find(k => dist(k.pos, pos) < 0.004);
-      if (same) same.load = Math.max(same.load, load);
-      else if (this.joints.length < MAX_JOINTS) this.joints.push({ pos, load });
-    });
-    const now = floorOf(sim), old = ok && prev.floor || now;
-    this.floor = { tilt: mix(old.tilt, now.tilt, a), point: lerp3(old.point, now.point, a) };
-    this.com = ok ? lerp3(prev.com, sim.com, a) : [...sim.com];
   }
 
   animate(sim, st, dt, passed) {
-    // the floor turns about a point under the body; the grid keeps its place at that point
-    const { tilt, point } = this.floor, F = [Math.cos(tilt), Math.sin(tilt), 0], N = [-Math.sin(tilt), Math.cos(tilt), 0];
-    this.slide = this.focus ? this.slide + dot(point, this.F) - dot(point, F) : dot(point, [1, 0, 0]) - dot(point, F);
-    this.F = F; this.N = N; this.level = dot(point, N);
-    if (!this.focus) {                             // first frame of a run
-      let b = studies.get(this.kind);
-      if (!b || st.time < 0.1) { b = study(sim, this.parts, this.joints, this.com, F, N, this.level); if (st.time < 0.1 || !studies.has(this.kind)) studies.set(this.kind, b); }
-      this.body = b; this.size = b.size; this.scale = b.scale;
-    }
-    const B = this.body;
-    this.parts.forEach((p, i) => { p.taper = B.tapers[i] || 0; });
-    this.extras = B.extra.map(e => { const p = this.parts[e.part]; return { ...e, pos: add(p.pos, rotate(p.quat, e.at)), quat: qmul(p.quat, e.quat) }; });
-    this.held = mix(this.held, st.alive === false ? 0 : clamp(sim.assist || 0, 0, 1), ease(dt, 5));
-    const S = this.scale;
-    const warn = st.alive === false ? (st.cause === 'starved' ? 0.2 : 1) : 0.55 * smooth(0.55, 1.15, st.tilt || 0);
-    this.fall = mix(this.fall, warn, ease(dt, 4));
-    this.down = mix(this.down || 0, st.alive === false ? 1 : 0, ease(dt, 2.5));
-    this.loads = this.joints.map((j, i) => mix(this.loads[i] || 0, 1 - Math.exp(-3 * clamp(j.load, 0, 1)), ease(dt, 16)));
-
+    const S = this.scale, { F, N } = this;
     // contacts: one patch for every part that touches the floor; it glows and sends out ripples
     const patches = new Map(), total = (sim.contacts || []).reduce((a, c) => a + Math.max(c.force, 0), 0);
     this.weight = this.weight ? mix(this.weight, total, ease(passed, 0.5)) : total;
@@ -736,7 +902,7 @@ class BodyView {
           const ax = [0, 1, 2].map(k => { const e = [0, 0, 0]; e[k] = q.core[k] + q.r; const w = rotate(q.quat, e); return add(w, N, -dot(w, N)); }).sort((a, b) => Math.hypot(...b) - Math.hypot(...a));
           if (dot(ax[0], F) < 0) ax[0] = ax[0].map(x => -x);
           const at = sole ? q.pos : t.pos, side = cross(F, N);
-          Object.assign(t.print, { at: p.pos, claw: this.body.clawed.has(part), pos: add(at, N, this.level - dot(at, N)), long: long * 1.2, wide: clamp(Math.hypot(...ax[1]) / long * 1.15, 0.3, 1), turn: Math.atan2(dot(ax[0], side), dot(ax[0], F)), power: t.goal });
+          Object.assign(t.print, { at: p.pos, claw: this.body.clawed.has(part), pos: this.onGround(at), long: long * 1.2, wide: clamp(Math.hypot(...ax[1]) / long * 1.15, 0.3, 1), turn: Math.atan2(dot(ax[0], side), dot(ax[0], F)), power: t.goal });
         }
       }
       t.gone = 0; t.idle += passed;
@@ -756,17 +922,6 @@ class BodyView {
     if (!last || dist(last.pos, this.com) > 0.03 * S) this.trail.unshift({ pos: [...this.com], age: 0 });
     while (this.trail.length && (this.trail.length > TRAIL_N || this.trail[this.trail.length - 1].age > TRAIL_LIFE)) this.trail.pop();
   }
-
-  nearest(pos) {
-    let best = Infinity, at = 0;
-    this.parts.forEach((p, i) => {
-      const d = gap(p, pos);
-      if (d < best) { best = d; at = i; }
-    });
-    return at;
-  }
-
-  onAxis(p, pos) { const l = toLocal(p, pos); return add(p.pos, rotate(p.quat, l.map((x, i) => clamp(x, -p.core[i], p.core[i])))); }
 
   // How far the drawn body reaches from its centre of mass: back, front, up, left, right.
   reach() {
@@ -813,11 +968,13 @@ class BodyView {
       const [mx, kx] = span(r, tx, d, c), [my, ky] = span(u, ty, d, c);
       c = add(add(c, r, mx * d), u, my * d); d *= mix(1, Math.max(kx, ky), 0.9);
     }
-    d /= this.zoomNow;
+    // with a herd the frame opens up, so that the neighbours are seen too
+    t.herd = mix(t.herd === undefined ? +(this.guests > 0) : t.herd, +(this.guests > 0), ease(dt, 2));
+    d *= (1 + 0.35 * t.herd) / this.zoomNow;
     const under = add(t.at, N, this.level - dot(t.at, N)), aim = add(under, c);
     this.focus = add(under, N, up * 0.5);           // light and shadow stay with the body
     let eye = add(aim, dir, d);
-    const low = dot(eye, N) - this.level - 0.07 * S;
+    const low = this.rough ? eye[1] - this.onGround(eye)[1] - 0.12 * S : dot(eye, N) - this.level - 0.07 * S;
     if (low < 0) eye = add(eye, N, -low);
     const f = norm(sub(aim, eye)), [cr, cu] = basis(f);
     this.cam = { eye, r: cr, u: cu, f, aspect, d };
@@ -835,48 +992,30 @@ class BodyView {
     const proj = [1 / (TAN * aspect), 0, 0, 0, 0, 1 / TAN, 0, 0, 0, 0, -(z + n) / (z - n), -1, 0, 0, -2 * z * n / (z - n), 0];
     g.set(mul(proj, view(eye, r, u, f)), 0);
     // the light comes from above, over the camera's shoulder at the default view; it stays put when the camera orbits
-    const sun = norm([-0.55, 1.35, 0.62]), h = 0.8 * Math.hypot(this.body.height, this.body.length, this.body.width) + 0.15 * this.size, sf = sun.map(x => -x), [sr, su] = basis(sf);
+    const sun = norm([-0.55, 1.35, 0.62]), h0 = 0.8 * Math.hypot(this.body.height, this.body.length, this.body.width) + 0.15 * this.size, h = clamp(Math.max(0, ...this.shown.map(m => m.away)), h0, 3.2 * h0), sf = sun.map(x => -x), [sr, su] = basis(sf);
     const texel = 2 * h / SHADOW, snap = a => Math.round(dot(this.focus, a) / texel) * texel;
     const c = add(add(sr.map(x => x * snap(sr)), su, snap(su)), sf, dot(this.focus, sf));
     const ortho = [1 / h, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, -1 / (2 * h), 0, 0, 0, 0, 1];
     g.set(mul(ortho, view(c, sr, su, sf)), 16);
-    const fall = this.fall, lum = (1 - 0.72 * dim) * (1 - 0.5 * this.down), key = lerp3(KEY, KEY_FALL, fall).map(x => x * (1 - 0.6 * dim) * (1 - 0.55 * this.down));
-    this.tint = lerp3(accent === null || accent === undefined ? VIOLET : fromHue(accent), ORANGE, fall);
-    this.lum = lum;
-    g.set([...eye, S, ...sun, fall, ...key, lum, ...this.tint, (1 + 0.8 * this.down) / (1 - 0.55 * this.down), ...this.focus, 0.6 * Math.hypot(this.body.length, this.body.width) / S + 0.35, ...N, this.level, ...this.F, this.slide,
-      this.parts.length, this.joints.length, this.touch.length, 0, ...r, 0, ...u, 0], 32);
-    let at = 72;
-    // (offsets follow the uniform block: joints, contacts, proxy ends)
-    this.joints.forEach((j, i) => g.set([...j.pos, Math.pow(this.loads[i], 1.3)], at + i * 4)); at += MAX_JOINTS * 4;
-    this.touch.forEach((t, i) => g.set([...t.pos, t.glow], at + i * 4)); at += MAX_CONTACTS * 4;
-    const I = this.inst, B = this.body; let k = 0;
-    const put = (pos, rad, q, core, kind, m) => { if (k < MAX_SHAPES) I.set([...pos, rad, ...q, ...core, kind, ...m], 16 * k++); };
-    const coat = role => B.style === 'raptor' ? +['torso', 'pelvis', 'tail', 'neck'].includes(role) : B.style === 'dog' || B.style === 'kangaroo' ? 2 * ['torso', 'pelvis', 'neck', 'tail'].includes(role)
-      : B.style === 'caterpillar' ? 3 * ['segment', 'torso'].includes(role) : 4 * (role === 'torso');
-    this.parts.forEach((p, i) => {
-      const long = p.core.indexOf(Math.max(...p.core)), axis = [0, 0, 0]; axis[long] = p.core[long];
-      const half = rotate(p.quat, axis), rad = p.r + (p.core[0] + p.core[1] + p.core[2] - p.core[long]) / 2;
-      g.set([...add(p.pos, half, -1), rad], at + i * 4); g.set(add(p.pos, half), at + (MAX_PARTS + i) * 4);
-      const shade = HUB.has(p.role) && p.role !== 'foot' ? 1.1 : p.side < 0 ? 0.8 : 1.15;
-      if (!B.clawed.has(i)) put(p.pos, p.r, p.quat, p.core, p.role === 'head' && B.visor ? 2 : 0, [shade, 0, p.taper, coat(p.role)]);
-    });
-    for (const e of this.extras) put(e.pos, e.r, e.quat, e.core, e.kind, [1.1, 0, e.taper, 0]);
-    const link = (a, b, rad, shade = 0.6) => {                  // a dark connector that belongs to no physical part
-      const d = sub(b, a), l = Math.hypot(...d);
-      if (l > 1e-4) put(lerp3(a, b, 0.5), rad, fromY([d[0] / l, d[1] / l, d[2] / l]), [0, l / 2, 0], 5, [shade, 0, 0, 0]);
-    };
-    for (const t of B.ties) { const p = this.parts[t.i], a = add(p.pos, rotate(p.quat, [0, t.y, 0])); link(a, this.onAxis(this.parts[t.hub], a), t.r, 1); }
-    const head = this.parts.find(p => p.role === 'head');
-    if (B.neck) link(head.pos, this.onAxis(this.parts[B.neck.i], head.pos), B.neck.r);
-    this.joints.forEach((j, i) => {
-      const { limb, r: rad, flush, links } = B.pins[i] || { limb: -1, links: [] };
-      if (limb >= 0) put(j.pos, rad * (flush ? 0.42 : 0.72), this.parts[limb].quat, [0, 0, rad * (flush ? 0.66 : 0.55)], 4, [1, Math.pow(this.loads[i], 1.2), 0, 0]);
-      for (const l of links) link(j.pos, this.onAxis(this.parts[l.i], j.pos), l.r);
-    });
+    g.set([...eye, S, ...sun], 32);
+    g.set([...this.focus, 0.6 * Math.hypot(this.body.length, this.body.width) / S + 0.35, ...N, this.level, ...this.F, this.slide], 48);
+    g.set([...r, 0, ...u, 0, h0 / h, Math.max(2.4, this.shown.length ? h / S : 0), 0.34 * h0 / h, this.rough ? 0.1 : 0], 64);
+    this.light(g, dim, accent);
+    const lum = this.lum, B = this.body;
+    g[62] = this.touch.length;
+    this.touch.forEach((t, i) => g.set([...t.pos, t.glow], 76 + 4 * (MAX_JOINTS + i)));
+    let k = this.shapes(this.inst, 0);
+    if (this.flag !== null) k += this.plant(this.inst, k);
     this.nInst = k;
+    this.shown.forEach((m, i) => {
+      m.g = this.frames[i]; m.g.set(g);
+      m.fig.light(m.g, clamp(m.h.dim || 0, 0, 1), m.h.accent, 0.62); m.g[63] = m.fade;
+      m.n = m.fig.shapes(this.inst, MAX_SHAPES * (i + 1));
+    });
 
     const P = this.sprites; k = 0;
     const sprite = (pos, size, col, a, kind, t, turn = 0, wide = 1) => { if (k < MAX_SPRITES && a > 0.002) P.set([...pos, size, ...col.map(x => Math.pow(x, 1 / 2.2)), a, kind, t, turn, wide], 12 * k++); };
+    for (const { fig, fade } of this.shown) sprite(this.onGround(add(fig.com, this.F, fig.body.middle * 0.6)), fig.body.length * 0.42, WHITE, 0.55 * (1 - fade), 4, 0, 0, clamp(fig.body.width / fig.body.length * 1.4, 0.3, 1));
     this.prints.forEach((p, i) => {
       if (!p.power) return;
       const a = 0.42 * p.power * Math.min(1, (MAX_PRINTS - this.prints.length + i) / 12) * Math.pow(1 - p.age, 1.5) * Math.min(1, 0.35 + p.age * 12) * (0.4 + 0.6 * lum), side = cross(this.F, N);
@@ -915,15 +1054,30 @@ class BodyView {
     this.nStrip = k;
   }
 
+  // The record flag: a thin pole beside the path with a pennant that points back to the start.
+  plant(I, first) {
+    const S = this.scale, side = cross(this.F, this.N), foot = this.onGround(add(add(this.F.map(x => x * (this.flag - this.slide)), this.N, this.level), side, -(this.body.half + 0.45 * S)));
+    if (dist(foot, this.com) > 11 * S) return 0;
+    const up = [0, 1, 0], tall = clamp(this.body.crown * 0.95, 0.5 * S, 1.5 * S), r = 0.011 * S, sway = this.reducedMotion ? 0 : 0.16 * Math.sin(this.clock * 1.7) + 0.05 * Math.sin(this.clock * 4.1);
+    const out = norm(add(add(this.F.map(x => -x), side, sway), up, -0.08)), l = 0.26 * S, high = 0.075 * S, thin = cross(up, out), y = norm(cross(out, thin));
+    const put = (k, pos, rad, q, core, kind, m) => I.set([...pos, rad, ...q, ...core, kind, ...m], 16 * (first + k));
+    put(0, add(foot, up, tall / 2), r, [0, 0, 0, 1], [0, tall / 2, 0], 5, [1.6, 0, 0, 0]);
+    put(1, add(add(foot, up, tall - high), out, l / 2), 0.006 * S, fromAxes(norm(cross(out, norm(thin))), out, norm(thin)), [high, l / 2, 0.001 * S], 8, [1, 0, -0.92, 0]);
+    return 2;
+  }
+
   render() {
     const gl = this.gl, W = this.canvas.width, H = this.canvas.height, { aspect } = this.cam;
     const use = p => { gl.useProgram(p.p); return p.u; };
     const load = (buf, data, n) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, n); };
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.bFrame); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.frame);
-    load(this.bInst, this.inst, 16 * this.nInst);
+    load(this.bInst, this.inst, 16 * (this.shown.length ? MAX_SHAPES * this.shown.length + this.shown[this.shown.length - 1].n : this.nInst));
+    this.shown.forEach((m, i) => { gl.bindBuffer(gl.UNIFORM_BUFFER, this.bFrames[i]); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, m.g); });
     if (this.nSprite) load(this.bSprite, this.sprites, 12 * this.nSprite);
     load(this.bTrail, this.strip, 5 * this.nStrip);
     const bodies = () => gl.drawElementsInstanced(gl.TRIANGLES, this.nBody, gl.UNSIGNED_SHORT, 0, this.nInst);
+
+    const small = (i, n) => { gl.bindVertexArray(this.vSmall[i]); gl.drawElementsInstanced(gl.TRIANGLES, this.nSmall, gl.UNSIGNED_SHORT, 0, n); };
 
     // shadow map
     gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.enable(gl.CULL_FACE); gl.frontFace(gl.CCW);
@@ -932,7 +1086,7 @@ class BodyView {
     let u = use(this.pBody);
     gl.uniform1i(u.uPass, 2);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2);
-    gl.bindVertexArray(this.vBody); bodies(); gl.disable(gl.POLYGON_OFFSET_FILL);
+    small(0, this.nInst); this.shown.forEach((m, i) => small(i + 1, m.n)); gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.bindTexture(gl.TEXTURE_2D, this.tShadow);
     gl.clearColor(0.035, 0.047, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -941,13 +1095,19 @@ class BodyView {
     u = use(this.pSky); gl.uniform2f(u.uTan, TAN * aspect, TAN); gl.bindVertexArray(this.vEmpty); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
     u = use(this.pBody); gl.bindVertexArray(this.vBody);
-    gl.uniform1i(u.uPass, 1); gl.frontFace(gl.CW); bodies(); gl.frontFace(gl.CCW);
+    if (!this.rough) { gl.uniform1i(u.uPass, 1); gl.frontFace(gl.CW); bodies(); gl.frontFace(gl.CCW); }
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.uniform1i(u.uPass, 0); bodies();
+    this.shown.forEach((m, i) => { gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrames[i]); small(i + 1, m.n); });
+    if (this.shown.length) gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrame);
     gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    u = use(this.pFloor); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tGlyph); gl.activeTexture(gl.TEXTURE0);
+    u = use(this.pFloor); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tGlyph); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tHeight);
+    if (this.rough && this.fresh) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TER_N, TER_N, gl.RED, gl.FLOAT, this.heights); this.fresh = false; }
+    gl.activeTexture(gl.TEXTURE0);
     const { lane, side, a: seen } = this.rail; gl.uniform4f(u.uRail, lane + side * (this.body.half + 0.3 * this.scale), side, seen * (1 - 0.6 * this.down), 0.085 * this.scale);
-    gl.bindVertexArray(this.vEmpty); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.bindVertexArray(this.vEmpty);
+    if (this.rough) { gl.uniform3f(u.uGround, 1, this.cells.i0, this.cells.k0); gl.drawArrays(gl.TRIANGLES, 0, 6 * (TER_N - 1) * (TER_N - 1)); }
+    else { gl.uniform3f(u.uGround, 0, 0, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
 
     // light on top: trail, halos, ripples, push arrows
     gl.depthMask(false);
@@ -985,9 +1145,9 @@ class BodyView {
     if (!gl) return;
     c.removeEventListener('webglcontextlost', this.onLost); c.removeEventListener('webglcontextrestored', this.onBack);
     for (const p of [this.pBody, this.pFloor, this.pSky, this.pSprite, this.pTrail, this.pArrow]) if (p) gl.deleteProgram(p.p);
-    for (const v of [this.vEmpty, this.vBody, this.vSprite, this.vTrail, this.vArrow]) if (v) gl.deleteVertexArray(v);
+    for (const v of [...(this.vSmall || []), this.vEmpty, this.vBody, this.vSprite, this.vTrail, this.vArrow]) if (v) gl.deleteVertexArray(v);
     for (const b of this.buffers || []) gl.deleteBuffer(b);
-    for (const t of [this.tShadow, this.tGlyph]) if (t) gl.deleteTexture(t);
+    for (const t of [this.tShadow, this.tGlyph, this.tHeight]) if (t) gl.deleteTexture(t);
     if (this.fShadow) gl.deleteFramebuffer(this.fShadow);
     this.gl = null;
   }

@@ -32,9 +32,9 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 ### Walk: the same idea with a body
 
-<img src="assets/live_walk.png" width="100%" alt="An evolved four-legged creature walking past the 39 metre mark in the live page">
+<img src="assets/live_walk.png" width="100%" alt="Six evolved variants of the trained human walking together, with leaders, families and a chronicle beside them">
 
-Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures, spikes and muscle effort are paid for in the fitness, which rewards distance. Kick the creature, tilt the floor, change gravity, or evolve your own.
+Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures, spikes and muscle effort are paid for in the fitness, which rewards distance. Kick the creature, put it on ice, on the moon or in a storm, load its back, or evolve your own: from random brains, or from a trained one that you harden against kicks and bumps. The herd view runs the best of a generation together.
 
 **The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (3 m/s), steer it, and kick it.
 

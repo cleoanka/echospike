@@ -12,47 +12,99 @@
   const FULL_DRAG = 180;                            // pixels for the strongest kick
   const KICK_SPEED = 1.2;                           // m/s that the strongest kick gives the whole body
   const WALK_FROM = 0.2, RUN_FROM = 2.2;            // m/s
-  const MAX_TILT = 10;                              // degrees
   const SCALE = 12;                                 // power that fills the bar
 
   // One entry per creature: its brains, its training and its settings. Labels and numbers come from the data.
   const creatures = BodySim.bodies.map(({ key, label, blurb, brainKeys }) => {
-    const brains = { ...BODY_DATA.bodies[key].brains }, ready = brainKeys.filter(name => brains[name]);
-    if (key === "human" && window.HUMAN_BRAIN) {    // docs/human-brain.js, when it is there
-      brains.athlete = window.HUMAN_BRAIN;
-      ready.push("athlete");
+    const brains = { ...BODY_DATA.bodies[key].brains }, ready = brainKeys.filter(name => brains[name] && (name === "gen1" || brains[name].generation > 1)); // no "evolved" brain before it evolved
+    // Brains trained offline with gradients come in files of their own, such as human-brain.js.
+    const trained = window[`${key.toUpperCase()}_BRAIN`];
+    if (trained) {
+      brains.gradient = trained;
+      ready.push("gradient");
     }
     const cfg = new BodySim(brains[ready[0]] ?? null, { body: key }).cfg;
-    const best = ["athlete", "final"].find(name => ready.includes(name)) || ready.at(-1);
+    const best = ["gradient", "final"].find(name => ready.includes(name)) || ready.at(-1);
+    const trainable = ready.filter(name => {
+      if (name === "gen1") return false;
+      try { return Boolean(new BodyTrainer({ body: key, from: brains[name] })); } catch { return false; }  // not every kind can evolve further
+    });
     return {
       key, label, blurb, brains, ready, cfg, best,
       first: ready.find(name => name !== best) || best,
-      brain: best, price: cfg.spikeCost, records: {}, trainable: ready.filter(name => name !== "gen1" && brains[name].method !== "gradient"), train: newTrain(), restored: false,
+      brain: best, price: cfg.spikeCost, records: {}, trainable, train: newTrain(trainable.includes("gradient") ? "gradient" : "random"), restored: false,
     };
   }).filter(({ brains, best }) => brains[best].method === "gradient" || brains[best].generation > 1);  // the rest cannot walk yet
   let creature = creatures.find(c => c.key === "human") || creatures[0];                      // the engine lists the best walker first
   let train = creature.train;
 
-  const nameOf = key => (key === "yours" ? "Your brain" : creature.brains[key].label || "Athlete");
-  const SENSES = { normal: "It feels tilt, joints and feet.", numb: "Only its inner clock is left." };
+  const NAMES = { gen1: "Untrained", final: "Evolved", notax: "Evolved, free spikes", gradient: "Trained", yours: "Your brain" };
+  const nameOf = key => NAMES[key] || creature.brains[key].label;
+  const TABS = ["watch", "world", "train", "herd"];
+  const SENSES = { normal: "It feels its tilt, joints and feet.", numb: "It feels nothing, only its rhythm." };
 
   const state = {
-    compare: false, pushes: false, senses: "normal", support: true, tilt: 0, gravity: creature.cfg.gravity, strength: 0.4,
-    speed: 1, paused: false, tab: "watch", command: null,
+    compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true,
+    speed: 1, paused: false, tab: "watch", command: null, herd: false,
   };
+
+  // Every slider of the world: its key is also the name of the setting in the body, except for the tilt.
+  const digits = step => (String(step).split(".")[1] || "").length;
+  const plain = ({ step, unit }) => value => `${Number(value.toFixed(digits(step)))}${unit ? ` ${unit}` : ""}`;
+  const share = value => `${Math.round(value * 100)}%`;
+  const HINTS = {
+    terrain: "Bumps under the feet.", friction: "Low is slippery, like ice.", load: "Carried on the back.",
+    wind: "From the side, with gusts.", strength: "Power of the muscles.", sag: "How late it feels its body.",
+  };
+  const WORLD = [
+    { key: "tilt", label: "Floor tilt", min: -10, max: 10, step: 0.5, value: 0, show: v => `${v}°`,
+      hint: v => (v === 0 ? "The floor is level." : v > 0 ? "It faces uphill." : "It faces downhill.") },
+    { key: "gravity", label: "Gravity", min: 1, max: 20, step: 0.01, value: creature.cfg.gravity, show: v => `${v.toFixed(1)} m/s²`,
+      hint: () => `Earth has ${creature.cfg.gravity.toFixed(1)}.` },
+    ...(BodySim.settings || []).map(s => ({ ...s, show: s.key === "terrain" || s.key === "strength" ? share : plain(s), hint: () => HINTS[s.key] || "" })),
+  ];
+  for (const { key, value } of WORLD) state.world[key] = value;
+  // Everything a preset does not name is normal.
+  const PRESETS = [
+    ["normal", "Normal", {}, "Flat ground, Earth gravity."],
+    ["ice", "Ice", { friction: 0.2 }, "Hardly any grip."],
+    ["moon", "Moon", { gravity: 1.62 }, "A sixth of the weight."],
+    ["storm", "Storm", { wind: 0.6 * (WORLD.find(s => s.key === "wind")?.max || 0), friction: 0.7 }, "Side wind on wet ground."],
+    ["rough", "Rough ground", { terrain: 0.7 }, "Bumps under every step."],
+  ].filter(([, , changes]) => Object.keys(changes).every(key => key in state.world));
+  const presetWorld = changes => Object.fromEntries(WORLD.map(({ key, value }) => [key, changes[key] ?? value]));
+  const inWorld = changes => Object.entries(presetWorld(changes)).every(([key, value]) => Math.abs(value - state.world[key]) < 1e-6);
+
+  // The settings of the training, which the trainer takes at any time
+  const TRAINING_SETTINGS = [
+    { key: "pop", label: "Brains", min: 40, max: 400, step: 10, show: String, hint: "in every generation" },
+    { key: "mutation", label: "Mutation", min: 0.25, max: 4, step: 0.05, show: v => `${Number(v.toFixed(2))}x`, hint: "how much children change" },
+    { key: "pushes", label: "Kicks", min: 0, max: 1, step: 0.05, show: share, hint: "teach it to catch itself" },
+    { key: "terrain", label: "Bumps", min: 0, max: 1, step: 0.05, show: share, hint: "rough ground to learn on" },
+    { key: "lifeTime", label: "Time limit", min: 8, max: 30, step: 1, show: v => `${v} s`, hint: "for one try" },
+  ];
+  const GET_UP = "echospike.walk.getup";            // remembers the switch
+  try { state.autoGetUp = localStorage.getItem(GET_UP) !== "off"; } catch { /* storage is switched off */ }
+
+  const HERD = 6;                                   // bodies on stage, with the shown one
+  const LANE_WIDTH = 1.1;                           // metres between two of them
+  const drawable = BodyView.features || {};
+
   let lanes = [];          // the bodies on screen
   const made = [];         // one or two lanes, made once and reused, because each owns a WebGL context
   let countdown = 0;
 
-  function newTrain() {
+  function newTrain(origin) {
     return {
       trainer: null,
-      origin: "random",      // chosen for the next start
+      origin,                // chosen for the next start
       startedFrom: null,     // origin of the current run
       newest: null,          // { generation, brain }
       tested: 0,             // metres of the latest test
       look: "newest",        // or "best", or one milestone to keep showing
       families: null,        // { list, count } of the latest generation
+      top: [], events: [],   // its best brains, and what happened so far
+      settings: {},          // training settings chosen before or during the training
       dist: [], rate: [],    // chart points { x, y, spread }
       pace: [],              // milliseconds of recent generations
       showNext: false,       // switch the stage to this brain once it exists
@@ -76,21 +128,25 @@
       this.problem = find(".problem");
       this.aim = find(".aim");
       this.doing = find(".doing");
+      this.lying = find(".lying");
+      this.falls = this.root.querySelectorAll("[data-falls]");
       this.out = {};
       for (const el of this.root.querySelectorAll("[data-out]")) this.out[el.dataset.out] = el;
       this.bars = {};
       for (const el of this.root.querySelectorAll("[data-bar]")) this.bars[el.dataset.bar] = el.style;
-      find(".ended button").addEventListener("click", restart);
+      find(".ended button").addEventListener("click", () => restart());
+      this.replay = find("[data-replay]");
+      this.replay.addEventListener("click", () => { restart(creature.records[this.brain]); refresh(); });
+      this.herd = [];
       this.view = new BodyView(this.canvas, { reducedMotion: reduced.matches });
       reduced.addEventListener("change", () => { this.view.reducedMotion = reduced.matches; });
       listenToPointer(this);
     }
 
-    // Your own brain is still changing, so every try picks it up again.
-    loadBrain() {
+    // Your own brain is still changing, so every try picks it up again. A replay takes the brain of the record.
+    loadBrain(record) {
       if (this.body !== creature.key) {
         this.body = creature.key;
-        this.cfg = creature.cfg;
         this.sim = new BodySim(creature.brains[creature.first] ?? null, { body: creature.key });
       }
       this.name = nameOf(this.brain);
@@ -98,49 +154,136 @@
       this.accent = null;
       this.generation = 0;
       if (this.brain === "yours") {
-        const { generation, brain } = shownBrain();
+        const { generation, brain } = record ? record.life : shownBrain();
         weights = brain;
         this.generation = generation;
         this.promise = train.tested;
-        if (brain.family) this.accent = Number(familyColour(brain.family.hue).match(/\d+/)[0]);
+        if (brain.family) this.accent = hueOf(brain.family);
         this.name = `${train.look === "best" ? "Your best brain" : this.name}, generation ${count(generation)}`;
       }
       this.sim.setBrain(weights);
+      this.weights = weights;
       this.assist = weights.assist || 0;
       this.cfg = this.sim.cfg;         // the number of neurons depends on the brain
-      this.root.querySelector(".lane-name").textContent = state.compare || this.brain === "yours" ? this.name : "";
+    }
+
+    showName() {
+      const label = this.replaying ? `Replay of the record, ${this.replaying.distance.toFixed(1)} m`
+        : `${this.name}${this.herd.length ? `, with ${this.herd.length} others` : ""}`;
+      this.root.querySelector(".lane-name").textContent = state.compare || this.brain === "yours" || this.replaying ? label : "";
       if (state.compare) this.monitor.dataset.name = this.name;
       else delete this.monitor.dataset.name;
     }
 
-    restart(seed) {
-      this.loadBrain();
-      this.applyWorld();
-      this.sim.reset(seed);
+    restart(seed, record = null) {
+      this.loadBrain(record);
+      this.replaying = record;
+      // A life is its brain, its seed and everything done to it, so it can be repeated exactly.
+      this.life = record ? record.life : { brain: this.weights, generation: this.generation, seed, log: [] };
+      this.cursor = 0;
+      this.ticks = 0;
+      this.over = false;
+      this.herd = [];
+      this.wanted = JSON.stringify(this.world());
+      const best = creature.records[this.brain];     // the flag stands still while a life passes it
+      this.flag = best?.distance >= 1 ? best.x : null;
+      if (record) this.repeat();
+      else this.act("world", this.world());
+      this.sim.reset(this.life.seed);
+      if (state.herd && !record && !state.compare && this.brain === "yours") this.gatherHerd();
+      this.showName();
       this.view.forget();
       this.previous = BodyView.snapshot(this.sim);
-      this.over = false;
       this.ended.hidden = true;
       this.recent = [];
-      this.ticks = 0;
       this.strip = null;
       this.history = [];
       this.path = [];
       this.readouts();
     }
 
-    applyWorld() {
-      Object.assign(this.sim, {
-        pushes: state.pushes, throttle: state.senses, gravity: state.gravity,
-        floorTilt: state.tilt * Math.PI / 180, spikeCost: creature.price, assist: state.support ? this.assist : 0,
+    // The next best brains of the generation run beside the shown one.
+    gatherHerd() {
+      const crowd = train.trainer.crowd(HERD).filter(({ brain }) => brain.w_in !== this.weights.w_in).slice(0, HERD - 1);
+      this.herd = crowd.map(({ brain, family }, i) => {
+        const sim = new BodySim(brain, { body: creature.key });
+        this.perform(sim, "world", this.world());
+        sim.reset(this.life.seed);
+        return { sim, prev: BodyView.snapshot(sim), accent: hueOf(family || brain.family), dim: 0, side: -(i + 1) * LANE_WIDTH };   // behind the shown one, as the camera sees it
       });
-      if (state.command && this.sim.skills.length) Object.assign(this.sim.command, state.command);
+    }
+
+    // What the controls ask for
+    world() {
+      const { tilt, ...rest } = state.world;
+      return {
+        ...rest, pushes: state.pushes, throttle: state.senses, floorTilt: tilt * Math.PI / 180, spikeCost: creature.price, autoGetUp: state.autoGetUp,
+        assist: state.support ? this.assist : 0, command: this.sim.commandRange.speed[1] > 0 ? { ...state.command } : null,
+      };
+    }
+
+    applyWorld() {
+      const world = this.world(), wanted = JSON.stringify(world);
+      if (wanted === this.wanted) return;
+      this.wanted = wanted;
+      this.act("world", world);
+    }
+
+    perform(sim, what, value) {
+      if (what === "world") {
+        const { command, ...rest } = value;
+        Object.assign(sim, rest);
+        if (command) Object.assign(sim.command, command);
+      } else if (what === "kick") sim.kick(value.side, value.strength);
+      else if (what === "push") sim.push(value.part, sim.parts[value.part].pos.map((v, i) => v + value.offset[i]), value.impulse);
+      else if (what === "flip") sim.flip();
+      else if (what === "getUp") sim.getUp();
+    }
+
+    // Everything the visitor does goes through here. During a replay it takes over from the recording.
+    act(what, value) {
+      if (this.replaying) this.takeOver();
+      if (!this.over) this.life.log.push({ tick: this.ticks, what, value });
+      this.perform(this.sim, what, value);
+      for (const { sim } of this.herd) if (what === "world" || sim.state.alive) this.perform(sim, what, value);
+    }
+
+    takeOver() {
+      this.replaying = null;
+      this.life = { ...this.life, log: this.life.log.slice(0, this.cursor) };
+      this.showName();
+    }
+
+    // The recorded actions of this tick
+    repeat() {
+      const { log } = this.life;
+      for (; this.cursor < log.length && log[this.cursor].tick <= this.ticks; this.cursor++) {
+        const { what, value } = log[this.cursor];
+        this.perform(this.sim, what, value);
+        if (this.ticks && what !== "world") this.showAction(what, value);
+      }
+      if (this.ticks >= this.replaying.ticks) this.takeOver();   // from here on it is a life like any other
+    }
+
+    canGetUp() { return this.sim.skills.includes("getup"); }
+
+    isDown() { return Boolean(this.sim.state.down) && !this.over; }
+
+    showAction(what, { side, strength, part, offset, impulse }) {
+      if (what === "kick") this.view.showPush(this.sim.parts[0].pos, side.map(v => v * impulseSize(strength)));
+      if (what === "push") this.view.showPush(this.sim.parts[part].pos.map((v, i) => v + offset[i]), impulse);
     }
 
     // After a fall the physics goes on, so the body comes to rest on the floor.
     advance() {
+      if (this.replaying && !this.over) this.repeat();
       this.previous = BodyView.snapshot(this.sim);
       const frame = this.sim.step();
+      for (const other of this.herd) {
+        other.prev = BodyView.snapshot(other.sim);
+        other.sim.step();
+        other.dim = other.sim.state.alive || other.sim.state.recovering ? 0 : 0.35;
+      }
       if (this.over) return;
       if (frame.push) this.view.showPush(frame.push.point, frame.push.impulse);
       this.recent.push(frame);
@@ -149,17 +292,25 @@
       if (this.history.length > RASTER) this.history.shift();
       this.paintTick(frame, this.ticks++);
       const { records } = creature, { distance } = this.sim.state;
-      records[this.brain] = Math.max(records[this.brain] || 0, distance);
+      if (!this.replaying && distance > (records[this.brain]?.distance || 0)) {
+        records[this.brain] = { distance, x: this.sim.com[0], ticks: this.ticks, life: this.life };
+      }
       this.path.push(distance);
       if (this.path.length > 2 * AVERAGE) this.path.shift();
-      if (!this.sim.state.alive) { this.over = true; this.readouts(); announceEnd(this); }
+      // A creature that can get up again is still alive on the floor, and its try goes on.
+      if (!this.sim.state.alive && !this.sim.state.recovering) { this.over = true; this.readouts(); announceEnd(this); }
+    }
+
+    kick(side, strength) {
+      if (this.over) return;
+      this.act("kick", { side, strength });
+      this.showAction("kick", { side, strength });
     }
 
     push(part, offset, impulse) {
       if (this.over) return;
-      const point = this.sim.parts[part].pos.map((v, i) => v + offset[i]);
-      this.sim.push(part, point, impulse);
-      this.view.showPush(point, impulse);
+      this.showAction("push", { part, offset, impulse });
+      this.act("push", { part, offset, impulse });
     }
 
     readouts() {
@@ -172,14 +323,18 @@
         this.out[key].innerHTML = `${value} <small>${name}</small>`;
       };
       unit("time", time.toFixed(1), "s");
-      const metres = value => value.toFixed(1).replace("-0.0", "0.0"), record = creature.records[this.brain] || 0;
+      const metres = value => value.toFixed(1).replace("-0.0", "0.0"), record = creature.records[this.brain]?.distance || 0;
       unit("distance", metres(distance), "m");
-      set("record", record >= 0.1 ? `longest so far ${metres(record)} m` : "");
+      set("record", record >= 0.1 ? `longest ${metres(record)} m` : "");
+      this.replay.hidden = state.compare || record < 1 || Boolean(this.replaying);
       this.bars.distance.width = `${clamp(distance / Math.max(record, 1), 0, 1) * 100}%`;
       const steps = this.path.length - 1;
       unit("speed", metres(steps > 0 ? (this.path[steps] - this.path[0]) / (steps * this.cfg.dtTick) : 0), "m/s");
       set("kicks", String(this.sim.state.kicksSurvived));
-      unit("rate", (sum(this.recent.map(f => f.rate)) / Math.max(this.recent.length, 1)).toFixed(0), "Hz");
+      for (const cell of this.falls) cell.hidden = !this.canGetUp();
+      set("falls", String(this.sim.state.falls || 0));
+      set("getUps", String(this.sim.state.getUps || 0));
+      unit("rate", (sum(this.recent.map(f => f.rate)) / Math.max(this.recent.length, 1)).toFixed(0), "/s");
       const cost = {};
       for (const key of ["base", "spikes", "effort"]) cost[key] = sum(this.recent.map(f => f.cost[key])) / seconds;
       const total = cost.base + cost.spikes + cost.effort;
@@ -193,11 +348,12 @@
     draw(alpha, dt) {
       const { view, problem } = this;
       problem.hidden = view.ok;
-      if (view.ok) view.draw(this.sim, { alpha, prev: this.previous, dt, accent: this.accent, dim: this.over ? 0.25 : 0 });
+      if (view.ok) view.draw(this.sim, { alpha, prev: this.previous, dt, accent: this.accent, dim: this.over ? 0.25 : 0, herd: this.herd, flag: this.flag });
       else if (problem.textContent !== view.error) problem.textContent = view.error;
-      const { skill } = this.sim.state, busy = skill === "flip" && !this.over;
-      this.doing.hidden = !busy;
-      if (busy) this.doing.textContent = skill;
+      const { skill, recovering } = this.sim.state, doing = this.over ? "" : skill === "flip" ? "flip" : skill === "getup" ? "getting up" : recovering ? "catching itself" : "";
+      this.doing.hidden = !doing;
+      if (this.doing.textContent !== doing) this.doing.textContent = doing;
+      this.lying.hidden = !this.isDown() || state.autoGetUp || skill === "getup";
       this.drawRaster(alpha);
     }
 
@@ -209,26 +365,26 @@
       // Motor rows are a little taller, and never thinner than 2.5 px when there are many hidden neurons.
       const layout = groups => {
         const free = h - gap * (groups.length + 2);
-        const motor = Math.max(free / (rows + cfg.nMotor * 0.35) * 1.35, 2.5 * dpr);
+        const motor = Math.max(free / (rows + cfg.nMotor * 0.35) * 1.35, Math.min(2.5 * dpr, free * 0.5 / cfg.nMotor));
         return { groups, motor, row: (free - motor * cfg.nMotor) / cfg.nHidden };
       };
       // Name every joint if its rows are tall enough for text, otherwise every limb.
-      const options = [1, 2].map(words => layout(motorGroups(cfg.motorNames, words)));
-      const fits = ({ groups, motor }) => groups.every(({ size }) => size * motor + gap >= 11 * dpr);
+      const options = [false, true].map(limbs => layout(motorGroups(cfg.motorNames, limbs)));
+      const fits = ({ groups, motor }) => groups.every(({ rows: own }) => own.length * motor + gap >= 11 * dpr);
       const { groups, motor, row } = options.find(fits) || options[1];
       this.rg.font = `500 ${12 * dpr}px ${colours.font}`;
       const widest = Math.max(...groups.map(({ name }) => this.rg.measureText(name).width), this.rg.measureText("neurons").width);
       const gutter = Math.round(Math.min(widest + 10 * dpr, w * 0.35));
       const tops = [], labels = [];
       let y = 0;
-      for (const { name, size } of groups) {
-        labels.push({ name, y: y + size * motor / 2, room: size * motor + gap });
-        for (let i = 0; i < size; i++) { tops.push(y); y += motor; }
+      for (const { name, rows: own } of groups) {
+        labels.push({ name, y: y + own.length * motor / 2, room: own.length * motor + gap });
+        for (const neuron of own) { tops[neuron] = y; y += motor; }
         y += gap;
       }
-      const hiddenTop = y + 2 * gap;
+      const motorEnd = y - gap, hiddenTop = y + 2 * gap;
       const column = Math.max(cfg.T, Math.round((w - gutter) / RASTER));
-      this.layout = { w, h, dpr, gutter, row, motor, tops, labels, hiddenTop, column, slots: Math.ceil((w - gutter) / column) + 2 };
+      this.layout = { w, h, dpr, gutter, row, motor, motorEnd, tops, labels, hiddenTop, column, slots: Math.ceil((w - gutter) / column) + 2 };
       this.strip = makeCanvas(this.layout.slots * column, h);
       const first = this.ticks - this.history.length;
       this.history.forEach((frame, i) => this.paintTick(frame, first + i));
@@ -256,8 +412,7 @@
       if (fitCanvas(this.rasterCanvas)) this.strip = null;
       if (!this.rasterCanvas.width || !this.rasterCanvas.height) return;
       if (!this.strip) this.layoutRaster();
-      const g = this.rg, { w, h, dpr, gutter, tops, labels, hiddenTop, column, slots, motor } = this.layout;
-      const motorEnd = tops.at(-1) + motor;
+      const g = this.rg, { w, h, dpr, gutter, motorEnd, labels, hiddenTop, column, slots } = this.layout;
       g.clearRect(0, 0, w, h);
       g.fillStyle = "#11161f";
       g.fillRect(gutter, 0, w - gutter, motorEnd);
@@ -281,21 +436,26 @@
       }
       g.font = `500 ${12 * dpr}px ${colours.font}`;
       g.fillStyle = colours.hidden;
-      [String(this.cfg.nHidden), "hidden", "neurons"].forEach((text, i) => g.fillText(text, 0, hiddenTop + (8 + 14 * i) * dpr));
+      [String(this.cfg.nHidden), "inner", "neurons"].forEach((text, i) => g.fillText(text, 0, hiddenTop + (8 + 14 * i) * dpr));
     }
   }
 
-  // Neighbouring motor neurons with the same name up to the last words: "left hip forward" and
-  // "left hip back" are both "left hip"; without two words both are "left".
-  function motorGroups(names, words) {
-    const groups = [];
-    for (const full of names) {
-      const parts = full.split(" "), name = parts.slice(0, Math.max(1, parts.length - words)).join(" ");
-      if (groups.at(-1)?.name === name) groups.at(-1).size++;
-      else groups.push({ name, size: 1 });
-    }
-    return groups;
+  // Groups the motor neurons by joint ("left hip forward" and "left hip out in" both move the left hip) or by limb.
+  // Joints in the middle of the body come first, then the left side, then the right.
+  const LIMBS = { hip: "leg", knee: "leg", ankle: "leg", toe: "leg", shoulder: "arm", elbow: "arm", wrist: "arm" };
+  function motorGroups(names, limbs) {
+    const groups = new Map([["", []], ["left", []], ["right", []]].map(([side]) => [side, new Map()]));
+    names.forEach((full, neuron) => {
+      const [, side = "", joint] = full.match(/^(?:(left|right) )?(\S+)/), limb = LIMBS[joint];
+      const own = groups.get(limb ? side : ""), key = limbs && limb ? limb : joint;
+      const name = limb && side ? `${side} ${key}` : key;
+      if (!own.has(name)) own.set(name, []);
+      own.get(name).push(neuron);
+    });
+    return [...groups.values()].flatMap(own => [...own].map(([name, rows]) => ({ name, rows })));
   }
+
+  const hueOf = family => (family ? Number(familyColour(family.hue).match(/\d+/)[0]) : null);
 
   /* ---------------------------------------------------------------- pushing and turning the view */
 
@@ -312,13 +472,7 @@
   // A kick from a random side, for the button and the K key
   function kick() {
     const angle = Math.random() * 2 * Math.PI, side = [Math.cos(angle), 0, Math.sin(angle)];
-    const impulse = side.map(v => v * impulseSize(state.strength));
-    for (const lane of lanes) {
-      if (lane.over) continue;
-      const { pos } = lane.sim.parts[0];
-      lane.sim.kick(side, state.strength);
-      lane.view.showPush(pos, impulse);
-    }
+    for (const lane of lanes) lane.kick(side, state.strength);
   }
 
   // Turns a drag on the screen into a direction in the world, as seen by the camera.
@@ -421,9 +575,9 @@
   }
 
   // Every try gets new random pushes; two bodies side by side get the same ones.
-  function restart() {
+  function restart(record = null) {
     const seed = Math.floor(Math.random() * 2 ** 31);
-    lanes.forEach(lane => lane.restart(seed));
+    lanes.forEach(lane => lane.restart(seed, record));
     countdown = 0;
     document.getElementById("status").textContent = "";
     refreshLook();
@@ -475,7 +629,7 @@
   // While training, a clearly better brain does not wait for the end of a long life.
   function outdated() {
     const lane = lanes.find(l => l.brain === "yours");
-    if (!train.trainer?.running || !lane || lane.over || typeof train.look === "object") return false;
+    if (!train.trainer?.running || !lane || lane.over || lane.replaying || typeof train.look === "object") return false;
     const { time } = lane.sim.state;
     if (time < MIN_LIFE || shownBrain().generation <= lane.generation) return false;
     return train.tested > lane.promise * 1.2 + 0.3 || time > lane.cfg.maxTime;
@@ -523,6 +677,23 @@
     };
   }
 
+  // Builds a labelled slider and returns the function that shows its value.
+  function addSlider(box, { key, label, min, max, step, show, hint }, get, set, standard) {
+    const id = `${box}-${key}`, control = document.createElement("div");
+    control.className = "control";
+    control.innerHTML = `<h2><label for="b-${id}"></label> <output for="b-${id}"></output></h2>
+      <div class="slider"><input type="range" id="b-${id}"><span class="mark" aria-hidden="true"></span></div><p class="hint"></p>`;
+    control.querySelector("label").textContent = label;
+    Object.assign(control.querySelector("input"), { min, max, step });
+    $(box).append(control);
+    const move = slider(id, get, set, standard), [output, note] = control.querySelectorAll("output, .hint");
+    return () => {
+      output.textContent = show(get());
+      note.textContent = typeof hint === "function" ? hint(get()) : hint;
+      move();
+    };
+  }
+
   function showBrain(brain) {
     creature.brain = brain;
     if (brain === creature.best) state.compare = false;
@@ -539,7 +710,7 @@
     $("pause").textContent = state.paused ? "Resume" : "Pause";
     press("pushes", value => (value === "on") === state.pushes);
     $("strength-value").textContent = `${Math.round(state.strength * 100)}%`;
-    $("brain-hint").textContent = state.compare ? "Kicks and commands reach both." : creature.brain === "yours" ? "Each new life brings its latest version." : "";
+    $("brain-hint").textContent = state.compare ? "Kicks and commands reach both." : creature.brain === "yours" ? "Each new try brings its latest version." : "";
     refreshBlurb();
     press("creatures", value => value === creature.key);
     for (const { key, train: other } of creatures) {
@@ -549,13 +720,13 @@
     $("support-box").hidden = !lanes.some(lane => lane.assist > 0);
     press("support", value => (value === "on") === state.support);
     refreshCommands();
+    $("getup-box").hidden = !lanes.some(lane => lane.canGetUp());
+    press("auto-getup", value => (value === "on") === state.autoGetUp);
+    $("getup-hint").textContent = lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
     $("sense-hint").textContent = SENSES[state.senses];
-    $("tilt-value").textContent = `${state.tilt.toFixed(1).replace(".0", "")}°`;
-    $("tilt-hint").textContent = state.tilt === 0 ? "The floor is level." : `It faces ${state.tilt > 0 ? "uphill" : "downhill"}.`;
-    $("gravity-value").textContent = `${state.gravity.toFixed(1)} m/s²`;
-    $("gravity-hint").textContent = `Earth has ${creature.cfg.gravity.toFixed(1)}.`;
-    $("price-value").textContent = priceText(creature.price);
-    $("price-hint").textContent = `The default is ${priceText(creature.cfg.spikeCost)}.`;
+    press("presets", value => inWorld(PRESETS.find(([key]) => key === value)[2]));
+    const preset = PRESETS.find(([, , changes]) => inWorld(changes));
+    $("preset-hint").textContent = preset ? preset[3] : "Your own mix, set in the World tab.";
     showSliders.forEach(show => show());
     lanes.forEach(lane => lane.applyWorld());
     refreshTraining();
@@ -570,20 +741,24 @@
 
   // How the brain on stage came to be
   function origin({ brain, generation }) {
-    if (brain === "yours") return `evolved by you for ${count(generation)} generation${generation === 1 ? "" : "s"}`;
+    if (brain === "yours") {
+      const start = train.startedFrom === "random" ? "" : `started from the ${nameOf(train.startedFrom).toLowerCase()} brain and `;
+      return `${start}evolved by you for ${count(generation)} generation${generation === 1 ? "" : "s"}`;
+    }
     const { method, generation: age } = creature.brains[brain];
-    if (method === "gradient") return "trained offline with gradients, not evolved";
+    if (method === "gradient") return "trained beforehand with gradients, not evolved";
     return age > 1 ? `evolved for ${count(age)} generations` : "from the first, random generation";
   }
 
-  const commandable = () => Boolean(lanes[0]?.sim.skills.length);
+  const steered = () => lanes.find(({ sim }) => sim.commandRange.speed[1] > 0);
+  const commandable = () => Boolean(steered());
 
   // Only creatures whose brains take commands show these controls.
   function refreshCommands() {
     $("commands").hidden = !commandable();
     document.getElementById("walk-mode").classList.toggle("commandable", commandable());
     if (!commandable()) return;
-    const { sim } = lanes[0], [low, high] = sim.commandRange.speed;
+    const { sim } = steered(), [low, high] = sim.commandRange.speed;
     state.command ||= { speed: clamp(sim.command.speed || 1, low, high), turn: 0 };
     lanes.forEach(lane => lane.applyWorld());
     $("speed").min = low;
@@ -597,7 +772,7 @@
 
   function steer(direction) {
     if (!commandable() || !state.command) return;
-    const [right, left] = lanes[0].sim.commandRange.turn;
+    const [right, left] = steered().sim.commandRange.turn;
     state.command.turn = direction > 0 ? left : direction < 0 ? right : 0;
     for (const button of $("turns").children) button.setAttribute("aria-pressed", Number(button.dataset.turn) === direction);
     lanes.forEach(lane => lane.applyWorld());
@@ -632,6 +807,7 @@
     train.redraw = true;
     state.command = null;
     restoreTraining();
+    state.herd = false;
     if (state.compare && creature.ready.length < 2 && creature.brain !== "yours") state.compare = false;
     fillCreature();
     buildLanes();
@@ -642,11 +818,12 @@
   function fillCreature() {
     const { ready, trainable, cfg, best } = creature;
     fillButtons("brains", [...ready.map(key => [key, nameOf(key)]), ["yours", "Your brain"]]);
-    fillButtons("origins", [["random", "Random brains"], ...trainable.map(key => [key, key === "notax" ? "Free-spike brain" : nameOf(key)])]);
-    $("compare").textContent = best ? `Compare with ${nameOf(best)}` : "Compare";
+    fillButtons("origins", [["random", "Random brains"], ...trainable.map(key => [key, key === "notax" ? "Free-spike brain" : `${nameOf(key)} brain`])]);
+    $("compare").textContent = `Compare with ${nameOf(best)}`;
     $("compare").disabled = ready.length < 1;
-    $("price").max = Number((cfg.spikeCost * 4).toPrecision(2));
-    $("price").step = $("price").max / 80;
+    const price = $("train-sliders-price");
+    price.max = Number((cfg.spikeCost * 4).toPrecision(2));
+    price.step = price.max / 80;
     say("train-note", ...train.note);
     say("file-note", ...train.fileNote);
   }
@@ -656,6 +833,7 @@
   const STORE = key => `echospike.walk.${key}`;
   const APP = "echospike-walk";
   const SAVE_EVERY = 20;    // seconds
+  const MAX_EVENTS = 40;    // lines of the chronicle
   const MAX_POINTS = 2000;  // test results kept for the chart
   const TRAINING = "Training. Your progress is saved in this browser as you go.";
 
@@ -677,7 +855,7 @@
   function useTrainer(trainer, startedFrom, newest, dist = [], families = null) {
     train.trainer?.dispose();
     Object.assign(train, {
-      trainer, startedFrom, newest, dist, families, look: "newest", tested: dist.at(-1)?.y || 0, waiting: false,
+      trainer, startedFrom, newest, dist, families, top: [], events: [], look: "newest", tested: dist.at(-1)?.y || 0, waiting: false,
       rate: trainer.history.map(ratePoint), pace: [], changed: false, redraw: true,
     });
     listen(trainer);
@@ -688,6 +866,8 @@
       if (trainer !== train.trainer) return;
       train.newest = { generation: info.generation, brain: info.champion };
       if (info.families) train.families = { list: info.families, count: info.familyCount };
+      train.top = info.top || [];
+      train.events = (info.events || []).slice(-MAX_EVENTS);
       train.pace = [...train.pace, info.ms].slice(-10);
       train.rate.push(ratePoint(info));
       train.changed = train.redraw = true;
@@ -712,7 +892,7 @@
 
   function newTrainer() {
     const seed = Math.floor(Math.random() * 2 ** 31);
-    useTrainer(new BodyTrainer({ body: creature.key, from: train.origin, seed, spikeCost: creature.price }), train.origin, null);
+    useTrainer(new BodyTrainer({ body: creature.key, from: creature.brains[train.origin] || "random", seed, spikeCost: creature.price, ...train.settings }), train.origin, null);
   }
 
   function startTraining() {
@@ -734,7 +914,7 @@
 
   // Without limits this is everything; a short form keeps only the best parents and a few milestones.
   function snapshot({ parents = Infinity, milestones = Infinity, rows = Infinity } = {}) {
-    const { trainer, startedFrom, newest, dist, families } = train;
+    const { trainer, startedFrom, newest, dist, families, top, events } = train;
     const training = trainer.save();
     const short = value => (typeof value === "number" ? Number(value.toPrecision(5)) : value);
     const thin = (list, most) => list.filter((_, i) => i % Math.ceil(list.length / most) === 0 || i === list.length - 1);
@@ -745,7 +925,7 @@
     }
     if (training.fitness && training.fitness.length > parents) keepBest(training, parents);
     return JSON.stringify({
-      app: APP, version: 1, body: creature.key, startedFrom, families, price: creature.price, newest, training,
+      app: APP, version: 1, body: creature.key, startedFrom, families, top, events, price: creature.price, newest, training,
       dist: thin(dist, rows).map(p => [p.x, short(p.y), short(p.spread)]),
     });
   }
@@ -761,7 +941,8 @@
   // Browsers allow about five million characters for all creatures and Sonar together.
   const SAVE_LIMIT = 900_000;
   const FORMS = [{}, { milestones: 12, rows: 500 }, { parents: 60, milestones: 12, rows: 500 }, { parents: 30, milestones: 8, rows: 300 },
-    { parents: 12, milestones: 4, rows: 200 }, { parents: 6, milestones: 0, rows: 100 }];
+    { parents: 12, milestones: 4, rows: 200 }, { parents: 6, milestones: 0, rows: 100 },
+    { parents: 3, milestones: 0, rows: 100 }];
 
   function autosave() {
     if (!train.newest || !train.changed) return;
@@ -804,7 +985,12 @@
       const trainer = new BodyTrainer({ body: creature.key, from: training });
       const origin = creature.ready.includes(saved.startedFrom) ? saved.startedFrom : "random";
       useTrainer(trainer, origin, newest, dist.map(([x, y, spread]) => ({ x, y, spread })), families || null);
-      train.origin = origin;
+      const text = value => typeof value === "string";
+      Object.assign(train, {
+        origin, settings: {},
+        top: (saved.top || []).filter(t => text(t.name) && numbers([t.dist, t.family?.hue])),
+        events: (saved.events || []).filter(e => text(e.text) && Number.isFinite(e.generation)),
+      });
       if (saved.price >= 0 && saved.price <= creature.cfg.spikeCost * 4) creature.price = saved.price;
     } catch { throw new Error("is damaged or from an older version"); }
   }
@@ -862,27 +1048,29 @@
   function refreshTraining() {
     const { trainer, dist, rate, pace, families } = train;
     const running = Boolean(trainer?.running), generation = madeSoFar();
-    for (const name of ["watch", "train"]) {
+    for (const name of TABS) {
       const on = state.tab === name;
       $(name).hidden = !on;
       $(`tab-${name}`).setAttribute("aria-selected", on);
       $(`tab-${name}`).tabIndex = on ? 0 : -1;
     }
-    $("tab-watch").textContent = state.compare ? "World" : "Watch";
-    $("tab-train").firstElementChild.textContent = state.compare ? "Train" : "Train your own";
-    $("train-badge").textContent = generation ? (state.compare ? count(generation) : `generation ${count(generation)}`) : "";
+    $("tab-watch").textContent = state.compare ? "Controls" : "Watch";
+    $("train-badge").textContent = generation ? `generation ${count(generation)}` : "";
     $("train-toggle").classList.toggle("solid", !running);
     $("train-toggle").textContent = running ? "Pause training" : generation ? "Continue training" : "Start training";
     $("train-generation").textContent = count(generation);
     const ms = pace.length ? sum(pace) / pace.length : 0;
     $("train-speed").innerHTML = ms ? `${(ms / 1000).toFixed(ms < 950 ? 2 : 1)} <small>s</small>` : "–";
-    $("train-price").textContent = priceText(creature.price);
     if (trainer) trainer.spikeCost = creature.price;
     press("origins", value => value === train.origin);
+    $("origin-hint").textContent = creature.key === "human" && train.origin === "random" ? "From zero, a human rarely learns to walk here. The dog and the raptor do." : "";
     $("start-over").disabled = $("save-file").disabled = !generation;
     $("dist-now").textContent = dist.length ? `${dist.at(-1).y.toFixed(1)} m` : "";
     $("dist-best").textContent = dist.length ? `longest ${longest().y.toFixed(1)} m` : "";
-    $("rate-now").textContent = rate.length ? `${rate.at(-1).y.toFixed(0)} Hz` : "";
+    const hertz = rate.length ? rate.at(-1).y.toFixed(0) : "";
+    $("rate-now").innerHTML = hertz ? `${hertz} <small>/s</small>` : "–";
+    $("rate-last").textContent = hertz ? `${hertz} per second` : "";
+    showTraining.forEach(show => show());
     if (!trainer && !$("train-note").textContent) say("train-note", "Evolve your own walker in this page, for as long as you like.");
     if (generation && !running && train.origin !== train.startedFrom) {
       say("train-note", `Press Start over to begin again from “${train.origin === "random" ? "Random brains" : nameOf(train.origin)}”.`);
@@ -895,7 +1083,34 @@
       bar.children[i].style.width = `${family.share * 100}%`;
     });
     $("family-count").textContent = families ? (families.count === 1 ? "one has taken over" : `${families.count} left`) : "";
+    refreshHerd();
     refreshLook();
+  }
+
+  function refreshHerd() {
+    const { top, events, newest } = train, ready = Boolean(newest && train.trainer?.crowd && drawable.herd);
+    const button = $("run-herd"), running = state.herd && creature.brain === "yours" && !state.compare;
+    button.disabled = !ready;
+    button.setAttribute("aria-pressed", running);
+    $("herd-note").textContent = !newest ? "Train a generation first, then its best brains can run together."
+      : running ? "Each new try brings the best brains of the latest generation." : `The best ${HERD} brains run together, in their family colours.`;
+    const line = (tag, text, className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
+    const farthest = Math.max(1, ...top.map(t => t.dist));
+    $("leaders").replaceChildren(...top.map(({ name, family, dist }, i) => {
+      const row = document.createElement("li"), bar = line("div", "", "track"), fill = document.createElement("i");
+      row.style.setProperty("--c", familyColour(family.hue));
+      fill.style.width = `${clamp(dist / farthest, 0, 1) * 100}%`;
+      bar.append(fill);
+      row.append(line("span", i + 1), document.createElement("i"), line("b", name), bar, line("b", `${dist.toFixed(1)} m`));
+      return row;
+    }));
+    if (!top.length) $("leaders").append(line("li", "The first five appear after generation 1.", "hint none"));
+    $("events").replaceChildren(...events.slice(-8).reverse().map(({ generation, text }) => {
+      const row = document.createElement("li");
+      row.append(line("span", count(generation)), text);
+      return row;
+    }));
+    if (!events.length) $("events").append(line("li", "First steps and records will be noted here.", "hint none"));
   }
 
   function refreshLook() {
@@ -923,15 +1138,15 @@
   }
 
   function drawCharts() {
-    if (state.tab !== "train") return;
-    const resized = [fitCanvas($("dist-chart")), fitCanvas($("rate-chart"))].some(Boolean);
-    if (!resized && !train.redraw) return;
+    const chart = { train: "dist-chart", herd: "rate-chart" }[state.tab];
+    if (!chart || (!fitCanvas($(chart)) && !train.redraw)) return;
     train.redraw = false;
     const { dist, rate, look } = train, best = dist.length ? longest() : null;
-    const shared = { last: madeSoFar(), marker: typeof look === "object" ? look.generation : 0 };
-    drawChart($("dist-chart"), dist, { ...shared, colour: colours.food, floor: 2, parts: 4,
-      best: best && { x: best.x, y: Math.max(best.y, 0) }, empty: "The first point appears after generation 1." });
-    drawChart($("rate-chart"), rate, { ...shared, colour: colours.hidden, floor: 20, parts: 2, labels: true });
+    const shared = { last: madeSoFar(), marker: typeof look === "object" ? look.generation : 0, labels: true };
+    if (state.tab === "train") {
+      drawChart($(chart), dist, { ...shared, colour: colours.food, floor: 2, parts: 4,
+        best: best && { x: best.x, y: Math.max(best.y, 0) }, empty: "The first point appears after generation 1." });
+    } else drawChart($(chart), rate, { ...shared, colour: colours.hidden, floor: 20, parts: 2 });
     const describe = (name, points, unit) => (points.length
       ? `${name} over generations, from ${points[0].y.toFixed(1)} to ${points.at(-1).y.toFixed(1)} ${unit}` : "No data yet");
     $("dist-chart").setAttribute("aria-label", describe("Metres walked", dist, "metres"));
@@ -942,18 +1157,48 @@
 
   fillButtons("creatures", creatures.map(({ key, label }) => [key, label]));
   for (const button of $("creatures").children) button.append(document.createElement("small"));
-  if (matchMedia("(pointer: coarse)").matches) $("kick-hint").textContent = "Or tap the body where you want.";
-  $("tilt").min = -MAX_TILT;
-  $("tilt").max = MAX_TILT;
+  if (matchMedia("(pointer: coarse)").matches) {
+    $("kick-hint").textContent = "Or tap the body where you want.";
+    document.getElementById("body-lane").content.querySelector(".lying").textContent = "Down. Tap Get up.";
+  }
+  fillButtons("presets", PRESETS);
   const showSliders = [
-    slider("tilt", () => state.tilt, value => { state.tilt = value; }, () => 0),
-    slider("gravity", () => state.gravity, value => { state.gravity = value; }, () => creature.cfg.gravity),
     slider("strength", () => state.strength, value => { state.strength = value; }, () => 0.4),
-    slider("price", () => creature.price, value => { creature.price = value; }, () => creature.cfg.spikeCost),
+    ...WORLD.map(setting => addSlider("world-sliders", setting, () => state.world[setting.key],
+      value => { state.world[setting.key] = value; }, () => setting.value)),
   ];
+  // Until a run exists, the settings of a fresh one from the chosen start are shown.
+  const fresh = new Map();
+  const usual = () => {
+    const { key, brains } = creature, name = `${key}/${train.origin}`;
+    if (!fresh.has(name)) fresh.set(name, new BodyTrainer({ body: key, from: brains[train.origin] || "random" }));
+    return fresh.get(name);
+  };
+  const setting = key => train.trainer?.[key] ?? train.settings[key] ?? usual()[key];
+  const showTraining = TRAINING_SETTINGS
+    .map(entry => addSlider("train-sliders", entry, () => setting(entry.key), value => {
+      train.settings[entry.key] = value;
+      if (train.trainer) { train.trainer[entry.key] = value; train.changed = true; }
+    }, () => usual()[entry.key]));
   const showSpeed = slider("speed", () => state.command.speed, value => { state.command.speed = value; }, () => state.command.speed);
 
+  showTraining.push(addSlider("train-sliders", { key: "price", label: "Spike price", min: 0, max: 1, step: 0.01, show: priceText, hint: "each spike costs points" },
+    () => creature.price, value => { creature.price = value; train.changed = true; }, () => creature.cfg.spikeCost));
   choose("creatures", showCreature);
+  const getUp = () => lanes.forEach(lane => { if (lane.isDown()) lane.act("getUp"); });
+  $("getup").addEventListener("click", getUp);
+  choose("auto-getup", value => {
+    state.autoGetUp = value === "on";
+    try { localStorage.setItem(GET_UP, value); } catch { /* it works, but is not remembered */ }
+  });
+  choose("presets", value => { state.world = presetWorld(PRESETS.find(([key]) => key === value)[2]); });
+  $("reset").addEventListener("click", () => { state.world = presetWorld({}); refresh(); });
+  $("run-herd").addEventListener("click", () => {
+    state.herd = !(state.herd && creature.brain === "yours" && !state.compare);
+    if (state.herd) { state.compare = false; train.look = "newest"; }
+    showBrain("yours");
+    refresh();
+  });
   choose("support", value => { state.support = value === "on"; });
   // Turning lasts as long as a button or an arrow key is held.
   $("turns").addEventListener("pointerdown", event => steer(Number(event.target.closest("button")?.dataset.turn || 0)));
@@ -964,11 +1209,12 @@
     if (busy(event) || event.shiftKey) return;
     const button = event.target.closest?.("[data-turn]");
     if (event.key.toLowerCase() === "k" && !event.repeat) kick();
+    else if (event.key.toLowerCase() === "g" && !event.repeat) getUp();
     else if (event.key in TURN_KEYS && commandable()) { event.preventDefault(); steer(TURN_KEYS[event.key]); }
     else if (button && (event.key === "Enter" || event.code === "Space")) steer(Number(button.dataset.turn));
   });
   document.addEventListener("keyup", () => { if (state.command?.turn) steer(0); });
-  $("flip").addEventListener("click", () => lanes.forEach(lane => { if (!lane.over) lane.sim.flip(); }));
+  $("flip").addEventListener("click", () => lanes.forEach(lane => { if (!lane.over) lane.act("flip"); }));
   choose("brains", brain => {
     if (brain === "yours") {
       state.tab = "train";
@@ -989,7 +1235,7 @@
   });
   const togglePause = () => { state.paused = !state.paused; refresh(); };
   $("pause").addEventListener("click", togglePause);
-  $("restart").addEventListener("click", restart);
+  $("restart").addEventListener("click", () => restart());
   $("kick").addEventListener("click", kick);
   choose("pushes", value => { state.pushes = value === "on"; });
   $("compare").addEventListener("click", () => { state.compare = !state.compare; buildLanes(); refresh(); });
@@ -1002,7 +1248,7 @@
     newTrainer();
     try { localStorage.removeItem(STORE(creature.key)); } catch { /* nothing was stored */ }
     say("file-note", "");
-    creature.records.yours = 0;
+    delete creature.records.yours;
     if (creature.brain === "yours") showBrain(creature.first);   // the old brain is gone until the first new generation is done
     startTraining();
     refresh();
@@ -1019,12 +1265,13 @@
     lookAt(step < milestones.length ? milestones[step] : "newest");
     refresh();
   });
-  for (const tab of [$("tab-watch"), $("tab-train")]) {
-    tab.addEventListener("click", () => { state.tab = tab.dataset.value; refresh(); });
+  for (const name of TABS) {
+    const tab = $(`tab-${name}`), show = next => { state.tab = next; train.redraw = true; refresh(); };
+    tab.addEventListener("click", () => show(name));
     tab.addEventListener("keydown", event => {
-      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-      state.tab = state.tab === "watch" ? "train" : "watch";
-      refresh();
+      const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (!step) return;
+      show(TABS[(TABS.indexOf(name) + step + TABS.length) % TABS.length]);
       $(`tab-${state.tab}`).focus();
     });
   }
@@ -1041,6 +1288,7 @@
       const moved = phase >= 1;
       for (; phase >= 1; phase -= 1) for (const lane of lanes) lane.advance();
       if (moved) for (const lane of lanes) if (!lane.over) lane.readouts();
+      $("getup").disabled = !lanes.some(lane => lane.isDown() && lane.sim.state.skill !== "getup");
       updateEnds(dt);
       if (outdated()) restart();
       for (const lane of lanes) lane.draw(phase, dt);

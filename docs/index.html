@@ -175,16 +175,25 @@
   <div id="b-side" class="side">
     <div class="tabs" role="tablist" aria-label="Side panel">
       <button type="button" role="tab" id="b-tab-watch" data-value="watch" aria-controls="b-watch"></button>
-      <button type="button" role="tab" id="b-tab-train" data-value="train" aria-controls="b-train"><span></span><small id="b-train-badge"></small></button>
+      <button type="button" role="tab" id="b-tab-world" data-value="world" aria-controls="b-world">World</button>
+      <button type="button" role="tab" id="b-tab-train" data-value="train" aria-controls="b-train">Train<small id="b-train-badge"></small></button>
+      <button type="button" role="tab" id="b-tab-herd" data-value="herd" aria-controls="b-herd">Herd</button>
     </div>
     <div id="b-watch" class="watch" role="tabpanel" aria-labelledby="b-tab-watch"></div>
+    <section id="b-world" class="world-panel" role="tabpanel" aria-labelledby="b-tab-world">
+      <div class="world-top">
+        <p class="hint">Changes reach the stage at once. Training has its own settings.</p>
+        <button type="button" class="btn" id="b-reset">Reset all</button>
+      </div>
+      <div class="sliders" id="b-world-sliders"></div>
+    </section>
     <section id="b-train" class="train-panel" role="tabpanel" aria-labelledby="b-tab-train">
       <div class="run">
         <button type="button" class="btn solid" id="b-train-toggle">Start training</button>
         <dl>
           <div><dt>Generation</dt><dd id="b-train-generation">0</dd></div>
           <div><dt>Each takes</dt><dd id="b-train-speed">–</dd></div>
-          <div><dt>Spike price</dt><dd id="b-train-price"></dd></div>
+          <div><dt>Spikes per neuron</dt><dd id="b-rate-now">–</dd></div>
         </dl>
       </div>
       <p class="hint train-note" id="b-train-note" role="status"></p>
@@ -193,19 +202,14 @@
         <div class="origin">
           <div class="seg origins" role="group" aria-labelledby="b-origin-label" id="b-origins"></div>
           <button type="button" class="btn" id="b-start-over">Start over</button>
+          <p class="hint" id="b-origin-hint"></p>
         </div>
       </div>
+      <div class="sliders settings" id="b-train-sliders" role="group" aria-label="Training settings"></div>
+      <p class="hint price-note">A higher spike price breeds quieter brains. Too high, and they stop moving.</p>
       <figure class="chart food">
-        <figcaption class="row"><span>Metres walked</span><small>in lives it never trained on</small><small class="best" id="b-dist-best"></small><b id="b-dist-now"></b></figcaption>
+        <figcaption class="row"><span>Metres walked</span><small>in tests it never trained on</small><small class="best" id="b-dist-best"></small><b id="b-dist-now"></b></figcaption>
         <div class="plot"><canvas role="img" id="b-dist-chart"></canvas></div>
-      </figure>
-      <figure class="chart rate">
-        <figcaption class="row"><span>Firing rate</span><small>average of the whole population</small><b id="b-rate-now"></b></figcaption>
-        <div class="plot"><canvas role="img" id="b-rate-chart"></canvas></div>
-      </figure>
-      <figure class="families">
-        <figcaption class="row"><span>Families</span><small>each colour descends from one founder</small><b id="b-family-count"></b></figcaption>
-        <div class="track" id="b-family-bar"></div>
       </figure>
       <div class="control look">
         <h2><span id="b-look-label">Show on the stage</span> <output id="b-look-value" for="b-look"></output></h2>
@@ -224,9 +228,31 @@
         <p class="hint" id="b-file-note" role="status"></p>
       </div>
     </section>
+    <section id="b-herd" class="herd-panel" role="tabpanel" aria-labelledby="b-tab-herd">
+      <div class="herd-top">
+        <button type="button" class="btn" id="b-run-herd" aria-pressed="false">Run the herd</button>
+        <p class="hint" id="b-herd-note"></p>
+      </div>
+      <div>
+        <h2 class="row"><span>Leaders</span><small>the best of the latest generation</small></h2>
+        <ol class="leaders" id="b-leaders"></ol>
+      </div>
+      <figure class="families">
+        <figcaption class="row"><span>Families</span><small>same colour, same ancestor</small><b id="b-family-count"></b></figcaption>
+        <div class="track" id="b-family-bar"></div>
+      </figure>
+      <div class="story">
+        <h2 class="row"><span>Chronicle</span></h2>
+        <ol class="events" id="b-events"></ol>
+      </div>
+      <figure class="chart rate">
+        <figcaption class="row"><span>Spikes per neuron</span><small>average of all brains</small><b id="b-rate-last"></b></figcaption>
+        <div class="plot"><canvas role="img" id="b-rate-chart"></canvas></div>
+      </figure>
+    </section>
   </div>
 
-  <section class="controls" id="b-controls" aria-label="World and senses">
+  <section class="controls" id="b-controls" aria-label="Kicks, senses and world">
     <div class="control kick">
       <h2><label for="b-strength">Kick strength</label> <output id="b-strength-value" for="b-strength"></output></h2>
       <div class="field">
@@ -235,12 +261,24 @@
       </div>
       <p class="hint" id="b-kick-hint">Or press K, or click the body.</p>
     </div>
+    <div class="control getup" id="b-getup-box" hidden>
+      <h2 id="b-getup-label">Get up automatically</h2>
+      <div class="field">
+        <button type="button" class="btn" id="b-getup" aria-keyshortcuts="G">Get up</button>
+        <div class="seg" role="group" aria-labelledby="b-getup-label" id="b-auto-getup">
+          <button type="button" data-value="on">On</button>
+          <button type="button" data-value="off">Off</button>
+        </div>
+      </div>
+      <p class="hint" id="b-getup-hint"></p>
+    </div>
     <div class="control">
       <h2 id="b-pushes-label">Random pushes</h2>
       <div class="seg" role="group" aria-labelledby="b-pushes-label" id="b-pushes">
         <button type="button" data-value="on">On</button>
         <button type="button" data-value="off">Off</button>
       </div>
+      <p class="hint">Small shoves at random.</p>
     </div>
     <div class="control" id="b-support-box" hidden>
       <h2 id="b-support-label">Side support</h2>
@@ -258,20 +296,10 @@
       </div>
       <p class="hint" id="b-sense-hint"></p>
     </div>
-    <div class="control price small">
-      <h2><label for="b-tilt">Floor tilt</label> <output id="b-tilt-value" for="b-tilt"></output></h2>
-      <div class="slider"><input type="range" id="b-tilt" min="-10" max="10" step="0.5"><span class="mark" aria-hidden="true"></span></div>
-      <p class="hint" id="b-tilt-hint"></p>
-    </div>
-    <div class="control price small">
-      <h2><label for="b-gravity">Gravity</label> <output id="b-gravity-value" for="b-gravity"></output></h2>
-      <div class="slider"><input type="range" id="b-gravity" min="1" max="20" step="0.01"><span class="mark" aria-hidden="true"></span></div>
-      <p class="hint" id="b-gravity-hint"></p>
-    </div>
-    <div class="control price small">
-      <h2><label for="b-price">Spike price</label> <output id="b-price-value" for="b-price"></output></h2>
-      <div class="slider"><input type="range" id="b-price" min="0"><span class="mark" aria-hidden="true"></span></div>
-      <p class="hint" id="b-price-hint"></p>
+    <div class="control presets">
+      <h2 id="b-preset-label">World</h2>
+      <div class="seg" role="group" aria-labelledby="b-preset-label" id="b-presets"></div>
+      <p class="hint" id="b-preset-hint"></p>
     </div>
   </section>
 </main>
@@ -321,11 +349,12 @@
 <template id="body-lane">
   <article class="lane">
     <div class="arena stage">
-      <canvas tabindex="0" role="application" aria-label="Walking creature. Arrow keys turn the view, plus and minus zoom, Enter pushes the body."></canvas>
+      <canvas tabindex="0" role="application" aria-label="Walking creature. Arrow keys turn the view, plus and minus zoom, Enter kicks the body."></canvas>
       <svg class="aim" aria-hidden="true" hidden><circle r="7"/><line/></svg>
       <h2 class="lane-name"></h2>
       <p class="view-hint">Drag the background to turn, scroll or pinch to zoom</p>
       <p class="doing" hidden></p>
+      <p class="lying" role="status" hidden>Down. Press G to get up.</p>
       <p class="problem" hidden></p>
       <div class="ended" hidden>
         <p class="ended-title"></p>
@@ -336,15 +365,17 @@
     <div class="monitor">
       <div class="vitals">
         <div class="walked">
-          <div class="row"><span>Distance walked</span><small data-out="record"></small></div>
+          <div class="row"><span>Distance walked</span><small data-out="record"></small><button type="button" class="link" data-replay hidden>Replay the record</button></div>
           <p class="metres" data-out="distance"></p>
           <div class="track"><i data-bar="distance"></i></div>
         </div>
         <dl>
           <div><dt>Upright</dt><dd data-out="time"></dd></div>
           <div><dt>Speed</dt><dd data-out="speed"></dd></div>
-          <div><dt>Firing rate</dt><dd data-out="rate"></dd></div>
+          <div><dt>Spikes per neuron</dt><dd data-out="rate"></dd></div>
           <div><dt>Kicks survived</dt><dd data-out="kicks"></dd></div>
+          <div data-falls hidden><dt>Falls</dt><dd data-out="falls"></dd></div>
+          <div data-falls hidden><dt>Got up</dt><dd data-out="getUps"></dd></div>
         </dl>
         <div class="spend">
           <div class="row"><span>Power use</span><b data-out="total"></b></div>
@@ -357,8 +388,8 @@
         </div>
       </div>
       <div class="raster">
-        <div class="row"><span>Brain activity</span><small>each mark is one spike, newest on the right</small></div>
-        <div class="plot"><canvas role="img" aria-label="Scrolling spikes of the motor and hidden neurons"></canvas></div>
+        <div class="row"><span>Brain activity</span><small>each mark is a spike, the signal of one neuron</small></div>
+        <div class="plot"><canvas role="img" aria-label="Scrolling spikes of the motor and inner neurons"></canvas></div>
       </div>
     </div>
   </article>
