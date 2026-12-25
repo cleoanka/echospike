@@ -151,7 +151,7 @@ function checkSettings(brain) {
     setWorld(sim, row);
     sim.command.speed = WALK;
     sim.reset(SEED - 1);
-    for (let n = 0; n < 250; n++) {
+    for (let n = 0; n < 1000; n++) { // long enough to meet an obstacle
       if (n === 100 && row.kick) sim.kick([0, 0, 1], row.kick);
       sim.step();
     }

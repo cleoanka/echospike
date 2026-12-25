@@ -46,21 +46,21 @@ One brain is trained for everything the page can do to it: grip, slopes, bumps, 
 
 | Human | No fall, earlier brain | No fall, this brain |
 |---|---:|---:|
-| Mean of all worlds and mixtures | 62% | 80% |
-| Plain ground, slopes of 5 and 10 degrees, bumps, wind | 100% | 100% |
-| Plain ground, two 100% kicks (96 runs) | 96% | 91% |
-| Ice, walking | 63% | 100% |
-| Ice, 3 m/s | 0% | 69% |
+| Mean of all worlds and mixtures | 60% | 81% |
+| Plain ground, slopes of 5 and 10 degrees, bumps, wind | 94 to 100% | 100% |
+| Plain ground, two 100% kicks (96 runs) | 98% | 96% |
+| Ice, walking | 56% | 100% |
+| Ice, 3 m/s | 0% | 88% |
 | Standing with 20 kg | 0% | 100% |
-| Walking with 20 kg | 25% | 100% |
-| Half the muscle strength | 38% | 100% |
-| Moon | 25% | 100% |
-| Obstacles at a half / at full | 38% / 6% | 94% / 100% |
-| Hardly any grip (0.1) | 0% | 0% |
+| Walking with 20 kg | 6% | 100% |
+| Half the muscle strength | 19% | 100% |
+| Moon | 0% | 100% |
+| Obstacles at a half / at full | 25% / 25% | 100% / 94% |
+| Hardly any grip (0.1) | 0% | 6% |
 | Nerves 0.1 s late | 0% | 0% |
 | Gravity 25 m/s² | 0% | 0% |
 
-After a fall it stood again within 6 s in 69% of the cases, against 27%. It pays for this with speed, covering 84 to 93% of the ordered distance on plain ground against 91 to 97%.
+After a fall it stood again within 6 s in 68% of the cases, against 26%. It pays for this with speed: it covers 81 to 95% of the ordered distance on plain ground, against 91 to 97%.
 
 <img src="assets/live_run.png" width="100%" alt="Eight moments of the human running at 3.5 m/s, with both feet off the ground in between">
 
