@@ -71,9 +71,13 @@ With its senses cut it falls at once. Tipped over by hand it is weaker: at a lea
 | Tipped over by 10 degrees and still turning | 89% | 55% |
 | Tipped over by 15 degrees and still turning | 73% | 34% |
 
-The brain learned with a free tail, so part of the difference may come from a still one being new to it. It cannot get up after a fall yet.
+The brain learned with a free tail, so part of the difference may come from a still one being new to it.
 
 <img src="assets/live_raptor.png" width="100%" alt="A kick from the side at 150%: a wide side step while the tail whips across, then it walks on">
+
+After a fall it gets up with a second spiking brain, using its tail as a third leg: in 104 unseen falls it stood within 6 s in 99% (median 1.6 s) and then always walked on. Nearly all of those falls ended on a side.
+
+<img src="assets/live_raptorup.png" width="100%" alt="The raptor rolls over its shoulder, draws its legs in and pushes itself up with the tail">
 
 **Train in one world, then in the next.** Choose where training happens (ice, moon, storm, rough ground, obstacles, or your own settings) and change it whenever you like: the brains carry on from what they know. A table shows the metres in every world so far, so you can see what was gained and what was forgotten. *Mix* trains in several worlds at once. In one run with the dog, training on ice alone cut its walk on normal ground from 25.5 to 16.2 m; mixing both brought it back to 23.5 m. *My brains* keeps as many named versions as you want, in your browser or as files, and any of them can be trained further.
 
