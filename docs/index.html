@@ -189,6 +189,7 @@
       <button type="button" role="tab" id="b-tab-world" data-value="world" aria-controls="b-world">World</button>
       <button type="button" role="tab" id="b-tab-train" data-value="train" aria-controls="b-train">Train<small id="b-train-badge"></small></button>
       <button type="button" role="tab" id="b-tab-herd" data-value="herd" aria-controls="b-herd">Herd</button>
+      <button type="button" role="tab" id="b-tab-brains" data-value="brains" aria-controls="b-brains-panel">My brains</button>
     </div>
     <div id="b-watch" class="watch" role="tabpanel" aria-labelledby="b-tab-watch"></div>
     <section id="b-world" class="world-panel" role="tabpanel" aria-labelledby="b-tab-world">
@@ -197,6 +198,24 @@
         <button type="button" class="btn" id="b-reset">Reset all</button>
       </div>
       <div class="sliders" id="b-world-sliders"></div>
+      <div class="sliders">
+        <div class="control">
+          <h2 id="b-pushes-label">Random pushes</h2>
+          <div class="seg" role="group" aria-labelledby="b-pushes-label" id="b-pushes">
+            <button type="button" data-value="on">On</button>
+            <button type="button" data-value="off">Off</button>
+          </div>
+          <p class="hint">Small shoves at random.</p>
+        </div>
+        <div class="control">
+          <h2 id="b-sense-label">Senses</h2>
+          <div class="seg" role="group" aria-labelledby="b-sense-label" id="b-senses">
+            <button type="button" data-value="normal">Normal</button>
+            <button type="button" data-value="numb">Numb</button>
+          </div>
+          <p class="hint" id="b-sense-hint"></p>
+        </div>
+  </div>
     </section>
     <section id="b-train" class="train-panel" role="tabpanel" aria-labelledby="b-tab-train">
       <div class="run">
@@ -207,21 +226,35 @@
           <div><dt>Spikes per neuron</dt><dd id="b-rate-now">–</dd></div>
         </dl>
       </div>
-      <p class="hint train-note" id="b-train-note" role="status"></p>
-      <div class="control">
+      <div class="keep">
+        <p class="hint train-note" id="b-train-note" role="status"></p>
+        <button type="button" class="btn" id="b-keep">Save to My brains</button>
+      </div>
+      <div class="origin">
         <h2 id="b-origin-label">Start from</h2>
-        <div class="origin">
-          <div class="seg origins" role="group" aria-labelledby="b-origin-label" id="b-origins"></div>
-          <button type="button" class="btn" id="b-start-over">Start over</button>
-          <p class="hint" id="b-origin-hint"></p>
+        <div class="seg origins" role="group" aria-labelledby="b-origin-label" id="b-origins"></div>
+        <button type="button" class="btn" id="b-start-over">Start over</button>
+      </div>
+      <p class="hint" id="b-origin-hint"></p>
+      <div class="control train-in" id="b-train-in-box">
+        <h2><span id="b-train-in-label">Train in</span> <span class="hint" id="b-train-in-hint"></span></h2>
+        <div class="field">
+          <div class="seg" role="group" aria-labelledby="b-train-in-label" id="b-train-in"></div>
+          <button type="button" class="btn" id="b-mix" aria-pressed="false">Mix</button>
         </div>
       </div>
-      <div class="sliders settings" id="b-train-sliders" role="group" aria-label="Training settings"></div>
-      <p class="hint price-note">A higher spike price breeds quieter brains. Too high, and they stop moving.</p>
       <figure class="chart food">
         <figcaption class="row"><span>Metres walked</span><small>in tests it never trained on</small><small class="best" id="b-dist-best"></small><b id="b-dist-now"></b></figcaption>
         <div class="plot"><canvas role="img" id="b-dist-chart"></canvas></div>
       </figure>
+      <table class="worlds" id="b-worlds"></table>
+      <div class="sliders settings" id="b-train-sliders" role="group" aria-label="Training settings"></div>
+    </section>
+    <section id="b-herd" class="herd-panel" role="tabpanel" aria-labelledby="b-tab-herd">
+      <div class="herd-top">
+        <button type="button" class="btn" id="b-run-herd" aria-pressed="false">Run the herd</button>
+        <p class="hint" id="b-herd-note"></p>
+      </div>
       <div class="control look">
         <h2><span id="b-look-label">Show on the stage</span> <output id="b-look-value" for="b-look"></output></h2>
         <div class="look-row">
@@ -231,18 +264,6 @@
           </div>
           <div class="slider"><input type="range" id="b-look" min="0" max="1" step="1" value="1" aria-label="Look back at an earlier generation"></div>
         </div>
-      </div>
-      <div class="files">
-        <button type="button" class="btn" id="b-save-file">Save to file</button>
-        <button type="button" class="btn" id="b-load-file">Load from file</button>
-        <input type="file" id="b-file" accept=".json,application/json" hidden>
-        <p class="hint" id="b-file-note" role="status"></p>
-      </div>
-    </section>
-    <section id="b-herd" class="herd-panel" role="tabpanel" aria-labelledby="b-tab-herd">
-      <div class="herd-top">
-        <button type="button" class="btn" id="b-run-herd" aria-pressed="false">Run the herd</button>
-        <p class="hint" id="b-herd-note"></p>
       </div>
       <div>
         <h2 class="row"><span>Leaders</span><small>the best of the latest generation</small></h2>
@@ -261,9 +282,21 @@
         <div class="plot"><canvas role="img" id="b-rate-chart"></canvas></div>
       </figure>
     </section>
+    <section id="b-brains-panel" class="brains-panel" role="tabpanel" aria-labelledby="b-tab-brains">
+      <form class="keep-form" id="b-keep-form">
+        <label for="b-keep-name">Save the brain you are training</label>
+        <input type="text" id="b-keep-name" maxlength="60" autocomplete="off">
+        <button type="submit" class="btn solid" id="b-keep-now">Save</button>
+        <button type="button" class="btn" id="b-save-file">Save to file</button>
+        <button type="button" class="btn" id="b-load-file">Load from file</button>
+        <input type="file" id="b-file" accept=".json,application/json" hidden>
+      </form>
+      <p class="hint" id="b-file-note" role="status"></p>
+      <ul class="kept" id="b-kept"></ul>
+    </section>
   </div>
 
-  <section class="controls" id="b-controls" aria-label="Kicks, senses and world">
+  <section class="controls" id="b-controls" aria-label="Kicks, world and obstacles">
     <div class="control kick">
       <h2><label for="b-strength">Kick strength</label> <output id="b-strength-value" for="b-strength"></output></h2>
       <div class="field">
@@ -283,14 +316,6 @@
       </div>
       <p class="hint" id="b-getup-hint"></p>
     </div>
-    <div class="control">
-      <h2 id="b-pushes-label">Random pushes</h2>
-      <div class="seg" role="group" aria-labelledby="b-pushes-label" id="b-pushes">
-        <button type="button" data-value="on">On</button>
-        <button type="button" data-value="off">Off</button>
-      </div>
-      <p class="hint">Small shoves at random.</p>
-    </div>
     <div class="control" id="b-support-box" hidden>
       <h2 id="b-support-label">Side support</h2>
       <div class="seg" role="group" aria-labelledby="b-support-label" id="b-support">
@@ -299,18 +324,24 @@
       </div>
       <p class="hint">A rail stops sideways falls.</p>
     </div>
-    <div class="control">
-      <h2 id="b-sense-label">Senses</h2>
-      <div class="seg" role="group" aria-labelledby="b-sense-label" id="b-senses">
-        <button type="button" data-value="normal">Normal</button>
-        <button type="button" data-value="numb">Numb</button>
-      </div>
-      <p class="hint" id="b-sense-hint"></p>
-    </div>
     <div class="control presets">
       <h2 id="b-preset-label">World</h2>
       <div class="seg" role="group" aria-labelledby="b-preset-label" id="b-presets"></div>
       <p class="hint" id="b-preset-hint"></p>
+    </div>
+    <div class="control obstacles" id="b-obstacle-box" hidden>
+      <h2 id="b-tool-label">Put on the ground</h2>
+      <div class="field">
+        <div class="seg" role="group" aria-labelledby="b-tool-label" id="b-tools">
+          <button type="button" data-value="log">Log</button>
+          <button type="button" data-value="step">Step</button>
+          <button type="button" data-value="stone">Stone</button>
+          <button type="button" data-value="crate">Crate</button>
+          <button type="button" data-value="erase">Erase</button>
+        </div>
+        <button type="button" class="btn" id="b-clear">Clear</button>
+      </div>
+      <p class="hint" id="b-tool-hint"></p>
     </div>
   </section>
 </main>

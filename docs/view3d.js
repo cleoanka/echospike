@@ -2,13 +2,13 @@
 (function () {
 'use strict';
 
-const MAX_PARTS = 40, MAX_JOINTS = 40, MAX_CONTACTS = 16, MAX_SPRITES = 320, MAX_SHAPES = 220;
+const MAX_PARTS = 40, MAX_JOINTS = 40, MAX_CONTACTS = 16, MAX_SPRITES = 520, MAX_SHAPES = 220;
 const FOV = 0.56, TAN = Math.tan(FOV / 2), SHADOW = 1536;
 const TRAIL_N = 150, TRAIL_LIFE = 3.6, ARROW_LIFE = 1.1, RIPPLE_LIFE = 0.85, PRINT_LIFE = 7, MAX_PRINTS = 90, RAIL_N = 13;
 const HOME = 0.52, CHASE = -1.2;                   // camera angle beside the path, and behind the body's right shoulder
 const HERD = 7, TER_N = 128, CELL = 0.1;          // other bodies on the floor; heights of rough ground around the body
 const REF = 1.4;                                   // body height the constants below were tuned for
-const GLYPH_W = 64, GLYPH_H = 88, GLYPHS = '0123456789m';
+const GLYPH_W = 64, GLYPH_H = 88, GLYPHS = '0123456789mkg.';
 
 /* ---------- maths ---------- */
 const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
@@ -118,7 +118,7 @@ const BODY_VS = HEAD + `
 layout(location=0) in vec3 aN; layout(location=1) in vec3 aC;
 layout(location=2) in vec4 iPos; layout(location=3) in vec4 iQuat; layout(location=4) in vec4 iCore; layout(location=5) in vec4 iMat;
 uniform int uPass; // 0 colour, 1 mirrored, 2 shadow
-out vec3 vP, vNor, vL; out float vH; flat out vec4 vM; flat out vec3 vE; flat out int vKind;
+out vec3 vP, vNor, vL; out float vH; flat out vec4 vM; flat out vec3 vE; flat out int vKind; flat out float vR;
 vec3 rot(vec4 q, vec3 v) { vec3 t = 2. * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
 void main() {
   vec3 core = iCore.xyz, a = aN; float r = iPos.w * (1. + iMat.z * aC.y);
@@ -128,15 +128,32 @@ void main() {
     t = t0 + t * (1. - aC.y * t0 / 1.5707963);
     a = vec3(aN.x, 0., aN.z) / max(length(aN.xz), 1e-5) * cos(t) + vec3(0., sin(t), 0.);
   }
-  vec3 l = a * r + aC * core, p = iPos.xyz + rot(iQuat, l), n = rot(iQuat, a);
-  vP = p; vNor = n; vL = l; vM = iMat; vE = iCore.xyz + iPos.w; vKind = int(iCore.w); vH = dot(p, uN.xyz) - uN.w;
+  vec3 l = a * r + aC * core, p = iPos.xyz + rot(iQuat, l), n = rot(iQuat, iCore.w == 9. && iMat.w > .5 && iMat.w < 1.5 ? normalize(vec3(a.x, aC.y * (iMat.w - 1.), a.z)) : a); // the links of a strap join smoothly
+  vP = p; vNor = n; vL = l; vM = iMat; vE = iCore.xyz + iPos.w; vKind = int(iCore.w); vR = iPos.w; vH = dot(p, uN.xyz) - uN.w;
   if (uPass == 1) p -= 2. * vH * uN.xyz;
   gl_Position = (uPass == 2 ? uSP : uVP) * vec4(p, 1.);
 }`;
 const BODY_FS = HEAD + LIGHT + `
-in vec3 vP, vNor, vL; in float vH; flat in vec4 vM; flat in vec3 vE; flat in int vKind;
-uniform int uPass;
+in vec3 vP, vNor, vL; in float vH; flat in vec4 vM; flat in vec3 vE; flat in int vKind; flat in float vR;
+uniform int uPass; uniform sampler2D uGlyph;
+// how near a point of a box is to an edge of the box
+float edge(float width) {
+  vec3 q = vE - abs(vL); float a = min(q.x, min(q.y, q.z)), d = q.x + q.y + q.z - a - max(q.x, max(q.y, q.z)), px = max(fwidth(d), 1e-5), w = max(width, px * .8);
+  return 1. - smoothstep(w, w + px * 1.2, max(d - vR * .55, 0.));
+}
+// the load in kg on a pack, one glyph in four bits
+float label(vec2 p, float room, float tall) {
+  int text = int(vM.y), n = 0;
+  for (int i = 0; i < 6; i++) if (((text >> (4 * i)) & 15) != 15) n++;
+  float w = min(room * 2. / float(n), tall / 2.1), h = w * 2.1; // the glyphs stand closer than their cells
+  vec2 g = vec2(p.x / w + float(n) * .5, .5 - p.y / h), dx = dFdx(g), dy = dFdy(g);
+  int i = int(floor(g.x));
+  if (i < 0 || i >= n || g.y < 0. || g.y > 1.) return 0.;
+  vec2 s = vec2(1. / ${GLYPHS.length}., 1.);
+  return textureGrad(uGlyph, vec2(float((text >> (4 * i)) & 15) + .5 + (fract(g.x) - .5) * .66, g.y) * s, dx * s * .66, dy * s * .66).r;
+}
 void main() {
+  if (vKind > 9 && vM.w > .5 && (uPass > 0 || (int(gl_FragCoord.x) + int(gl_FragCoord.y)) % 2 == 0)) discard; // a preview
   if (uPass == 2) return;
   if (uRight.w > 0. && grain(gl_FragCoord.xy) < uRight.w) discard;   // a herd member in front of the main body turns into a veil
   float S = uEye.w;
@@ -170,6 +187,37 @@ void main() {
   c += body * mark * .11 * lum;
   if (vKind == 6) c = mix(vec3(.004), body, .04) + uKey.rgb * sh * pow(max(dot(n, h), 0.), 40.) * .10; // wet nose, claws
   if (vKind == 8) c = mix(SKYBLUE, vec3(1.), .12) * (.07 + .24 * abs(nl)) * (.6 + .4 * sh);              // cloth of the record flag
+  if (vKind == 9) { // the pack and its straps: cloth with a light seam, and the weight on the faces one looks at
+    if (vM.w > 1.5) c *= .42;
+    else if (vM.w > .5) c = c * 1.15 + body * .10 * lum;
+    else {
+      vec3 q = vE - abs(vL);
+      float lid = vL.y - vE.y * .48, py = max(fwidth(vL.y), 1e-5), thin = max(.0022 * S, py * .7), side = step(q.y, min(q.x, q.z) - 1e-4);
+      float seam = (1. - side) * (1. - smoothstep(thin, thin + py, abs(lid)));
+      c = c * mix(.62, .85, max(side, smoothstep(-py, py, lid))) + body * seam * .34 * lum;
+      if (int(vM.y) != 0xffffff) {
+        q = abs(vL) / vE; bool back = q.x > max(q.y, q.z), top = q.y > max(q.x, q.z);
+        vec2 p = back ? vec2(-sign(vL.x) * vL.z, vL.y) : top ? vec2(vL.z, vL.x) : vec2(sign(vL.z) * vL.x, vL.y), room = back ? vE.zy : top ? vE.zx : vE.xy;
+        if (!top) p.y += room.y * .22;
+        if (!back || vL.x < 0.) c = mix(c, mix(body, vec3(1.), .8) * .85 * lum, label(p, room.x * .5, room.y * (top ? .8 : .66)));
+      }
+    }
+  }
+  if (vKind > 9) { // obstacles: dark, with a warm outline that shows them early
+    c = mix(vec3(dot(c, vec3(.3, .5, .2))), c, .35) * vec3(.50, .46, .46);
+    float line = 0., wide = .006 * S, hit = vM.y;
+    if (vKind == 11) { float d = abs(abs(vL.y) - vE.y + vR * 1.05); line = 1. - smoothstep(wide, wide + max(fwidth(d), 1e-5) * 1.2, d); c *= .85 + .15 * sin(atan(vL.z, vL.x) * 9. + sin(vL.y * 40.)); }
+    else if (vKind != 12) line = edge(wide);
+    if (vKind == 13) { // crate: planks and a brace
+      vec3 q = vE - abs(vL); vec2 p = q.x < min(q.y, q.z) ? vL.zy / vE.zy : q.y < q.z ? vL.xz / vE.xz : vL.xy / vE.xy;
+      float px = max(fwidth(p.x) + fwidth(p.y), 1e-4), gap = abs(fract(p.y * 2. + .5) - .5) * .5, brace = abs(abs(p.x - p.y) - .16);
+      c *= 1. - .55 * (1. - smoothstep(.02, .02 + px, gap));
+      line = max(line, .30 * (1. - smoothstep(.015, .015 + px, brace)));
+    }
+    c += ORANGE * (line * .80 + pow(1. - nv, 2.6) * (vKind == 11 || vKind == 12 ? .70 : .06) + hit * .11) * min(vM.x, 1.) * lum;
+    float far = smoothstep(6., 10.5, distance(vP, uFocus.xyz) / S);
+    c = mix(c, sky(normalize(vP - uEye.xyz)), far);
+  }
   if (vKind == 7) c = mix(body, vec3(1.), .5) * (.35 + .95 * smoothstep(.1, .8, nv)) * lum;             // eyes
   // light from the working joints and from the feet
   for (int i = 0; i < int(uCount.y); i++) {
@@ -380,7 +428,8 @@ function shapeOf(p) {
   const s = p.size;
   if (p.shape === 'sphere') return { r: s[0], core: [0, 0, 0] };
   if (p.shape === 'capsule') return { r: s[0], core: [0, s[1], 0] };
-  const r = Math.min(s[0], s[1], s[2]) * 0.62;
+  if (p.shape === 'cylinder') { const r = Math.min(s[0], s[1]); return { r, core: [0, s[1] - r, 0] }; }
+  const low = Math.min(s[0], s[1], s[2]), r = p.role === 'cargo' ? low * 0.62 : p.kind ? Math.min(low * 0.25, 0.018) : low * 0.62;
   return { r, core: [s[0] - r, s[1] - r, s[2] - r] };
 }
 // Distance from a point in local space to the drawn surface; taper t makes the +y end thicker or thinner.
@@ -408,6 +457,23 @@ function hitShape(shape, o, d) {                    // ray against the shape in 
   return -1;
 }
 const girth = p => p.r + Math.min(p.core[0], p.core[2]);
+// The outline of a part seen from above: half length, half width, direction from the path.
+function outline(q, F, N) {
+  const ax = [0, 1, 2].map(k => { const e = [0, 0, 0]; e[k] = q.core[k] + q.r; const w = rotate(q.quat, e); return add(w, N, -dot(w, N)); }).sort((a, b) => Math.hypot(...b) - Math.hypot(...a));
+  return { long: Math.hypot(...ax[0]), wide: Math.max(Math.hypot(...ax[1]), Math.hypot(...ax[2])), axis: ax[0], turn: Math.atan2(dot(ax[0], cross(F, N)), dot(ax[0], F)) };
+}
+const spell = kg => {                               // up to six glyphs in one number
+  const t = Math.abs(kg - Math.round(kg)) < 0.05 ? String(Math.round(kg)) : kg.toFixed(1);
+  let v = 0xffffff;
+  [...(t + 'kg').slice(0, 6)].forEach((ch, i) => { v = v & ~(15 << (4 * i)) | GLYPHS.indexOf(ch) << (4 * i); });
+  return v >>> 0;
+};
+// what a preview shows when it is given only a kind
+const SAMPLES = {
+  log: { shape: 'capsule', size: [0.05, 0.6] }, step: { shape: 'box', size: [0.3, 0.05, 0.6] },
+  stone: { shape: 'sphere', size: [0.12] }, crate: { shape: 'box', size: [0.15, 0.15, 0.15] },
+};
+const BLANK = 0xffffff, KINDS = { step: 10, log: 11, stone: 12, crate: 13 };
 const toLocal = (p, x) => unrotate(p.quat, sub(x, p.pos));
 const gap = (p, x) => surface(p, toLocal(p, x));   // distance from a world point to a part
 
@@ -554,13 +620,13 @@ const studies = new Map();                         // one study per kind of body
 
 // One drawn body: its blended pose, its looks and how it feels. The view itself is the main one, herd members are the others.
 class Figure {
-  constructor() { this.parts = []; this.joints = []; this.extras = []; this.rest(); }
+  constructor() { this.limbs = []; this.joints = []; this.extras = []; this.rest(); }
   rest() { this.body = null; this.loads = []; this.fall = 0; this.down = 0; this.held = 0; this.lastTime = -1; this.last = null; this.facing = 0; }
   forget() { this.rest(); }
 
   // Takes the state of a simulation; returns the time that passed for the body, which may run faster than the clock.
   take(sim, prev, alpha, dt, place) {
-    const st = sim.state || { time: 0, alive: true, tilt: 0 }, kind = (sim.bodyKey || '') + '/' + sim.parts.length;
+    const st = sim.state || { time: 0, alive: true, tilt: 0 }, kind = (sim.bodyKey || '') + '/' + sim.parts.filter(p => p.role !== 'cargo').length;
     if (kind !== this.kind || st.time < this.lastTime - 1e-6 || (this.last && dist(this.last, sim.com) > 3)) this.forget();
     const passed = this.lastTime < 0 ? 0 : st.time - this.lastTime;
     this.lastTime = st.time; this.kind = kind; this.last = [...sim.com];
@@ -569,13 +635,16 @@ class Figure {
     return passed > 0 ? passed : dt;
   }
 
-  // Blends the last two ticks into this.parts, this.joints and this.com.
+  // Blends the last two ticks into this.limbs, this.joints and this.com.
   pose(sim, prev, a) {
     const ok = prev && prev.parts.length === sim.parts.length && dist(prev.com, sim.com) < 0.6 && !(sim.state && prev.time > sim.state.time);
-    this.parts = sim.parts.slice(0, MAX_PARTS).map((p, i) => {
+    const all = sim.parts.map((p, i) => {
       const s = shapeOf(p), q = ok ? prev.parts[i] : p;
-      return { r: s.r, core: s.core, taper: 0, shape: p.shape, role: p.role, side: p.side || 0, pos: lerp3(q.pos, p.pos, a), quat: nlerp(q.quat, p.quat, a) };
+      return { index: i, r: s.r, core: s.core, taper: 0, shape: p.shape, role: p.role, side: p.side || 0, kg: p.kg, pos: lerp3(q.pos, p.pos, a), quat: nlerp(q.quat, p.quat, a) };
     });
+    this.parts = all;                                                 // as in sim.parts, for the page
+    this.limbs = all.filter(p => p.role !== 'cargo').slice(0, MAX_PARTS - 1);
+    this.pack = all.find(p => p.role === 'cargo') || null;            // the load is no limb: it changes with a slider
     this.joints = [];
     sim.joints.forEach((j, i) => {                 // hinges that share a place (hip and hip roll) are one visible joint
       const q = ok && prev.joints && prev.joints[i] || j, pos = lerp3(q.pos, j.pos, a), load = mix(q.load || 0, j.load || 0, a);
@@ -595,19 +664,21 @@ class Figure {
     this.F = F; this.N = N; this.level = dot(point, N);
     if (place) {                                   // a guest: its own path, on the floor of the main body
       const by = [0, (place.level - this.level) / N[1], place.side];
-      for (const p of [...this.parts, ...this.joints]) p.pos = add(p.pos, by);
+      for (const p of [...this.limbs, ...this.joints, ...(this.pack ? [this.pack] : [])]) p.pos = add(p.pos, by);
+      this.moved = by;
       this.com = add(this.com, by); this.level = place.level;
     }
     if (!this.body) {                              // first frame of a run
       let b = studies.get(this.kind);
-      if (!b || st.time < 0.1) { b = study(sim, this.parts, this.joints, this.com, F, N, this.level); if (st.time < 0.1 || !studies.has(this.kind)) studies.set(this.kind, b); }
+      if (!b || st.time < 0.1) { b = study(sim, this.limbs, this.joints, this.com, F, N, this.level); if (st.time < 0.1 || !studies.has(this.kind)) studies.set(this.kind, b); }
       this.body = b; this.size = b.size; this.scale = b.scale;
     }
     const B = this.body;
-    this.parts.forEach((p, i) => { p.taper = B.tapers[i] || 0; });
-    this.extras = B.extra.map(e => { const p = this.parts[e.part]; return { ...e, pos: add(p.pos, rotate(p.quat, e.at)), quat: qmul(p.quat, e.quat) }; });
+    this.limbs.forEach((p, i) => { p.taper = B.tapers[i] || 0; });
+    this.extras = B.extra.map(e => { const p = this.limbs[e.part]; return { ...e, pos: add(p.pos, rotate(p.quat, e.at)), quat: qmul(p.quat, e.quat) }; });
+    if (this.pack) this.extras.push(...this.harness());
     // which way it faces on the floor, counted on through full turns; right is positive; a lying body keeps its last direction
-    const ahead = rotate(this.parts[B.root].quat, B.front), x = dot(ahead, F), z = dot(ahead, cross(F, N));
+    const ahead = rotate(this.limbs[B.root].quat, B.front), x = dot(ahead, F), z = dot(ahead, cross(F, N));
     if (Math.hypot(x, z) > 0.6) { const a = Math.atan2(z, x) - this.facing; this.facing += a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); }
     this.held = mix(this.held, st.alive === false ? 0 : clamp(sim.assist || 0, 0, 1), ease(dt, 5));
     const S = this.scale;
@@ -617,9 +688,49 @@ class Figure {
     this.loads = this.joints.map((j, i) => mix(this.loads[i] || 0, 1 - Math.exp(-3 * clamp(j.load, 0, 1)), ease(dt, 16)));
   }
 
+  // Straps that follow the surface of the trunk, and a pad that closes the space between trunk and pack. Kept in the frame of the trunk.
+  harness() {
+    const P = this.pack, hubs = this.limbs.filter(p => p.role === 'torso' || p.role === 'pelvis' || p.role === 'segment'), S = this.scale;
+    if (!hubs.length) return [];
+    const size = P.core.map(c => c + P.r), key = size.map(x => x.toFixed(3)).join() + this.kind;
+    if (!this.straps || this.straps.key !== key) {
+      const hub = hubs.reduce((a, b) => gap(b, P.pos) < gap(a, P.pos) ? b : a), [X, Y, Z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(e => rotate(P.quat, e)), list = [];
+      const inward = sub(this.onAxis(hub, P.pos), P.pos), behind = Math.abs(dot(inward, X)) / size[0] > Math.abs(dot(inward, Y)) / size[1];
+      const keep = (pos, quat, r, core, strap) => list.push({ strap, at: toLocal(hub, pos), quat: qmul([-hub.quat[0], -hub.quat[1], -hub.quat[2], hub.quat[3]], quat), r, core });
+      const [axis, a, b, half] = behind ? [Z, X, Y, size[2]] : [X, Y, Z, size[0]], wide = 0.013 * S, thick = 0.0035 * S;
+      for (const side of [-1, 1]) {                // two loops around the trunk, traced from outside
+        const reach = behind ? girth(hub) * 0.62 : hub.r * 0.4 + Math.abs(dot(rotate(hub.quat, hub.core), axis));
+        const c = add(hub.pos, axis, clamp(dot(sub(P.pos, hub.pos), axis) + side * half * 0.6, -reach, reach)), ring = [];
+        for (let i = 0; i < 36; i++) {
+          const w = i / 36 * 2 * Math.PI, d = add(a.map(x => x * Math.cos(w)), b, Math.sin(w)), from = add(c, d, 2), t = hitShape(hub, toLocal(hub, from), unrotate(hub.quat, d.map(x => -x)));
+          if (t >= 0) ring.push({ p: add(from, d, -t + thick), d });
+        }
+        if (ring.length > 8) ring.forEach((g, i) => {
+          const n = ring[(i + 1) % ring.length], y = sub(n.p, g.p), l = Math.hypot(...y);
+          if (l < 1e-4 || l > 0.6 * S) return;
+          const yy = y.map(x => x / l), xx = axis, zz = cross(xx, yy), at = k => ring[(i + k + ring.length) % ring.length].p;
+          const bend = Math.acos(clamp(dot(norm(sub(at(0), at(-1))), norm(sub(at(2), at(1)))), -1, 1)) / 4;   // half the turn from link to link
+          keep(lerp3(g.p, n.p, 0.5), fromAxes(xx, yy, norm(zz)), thick, [wide, l * 0.5, thick * 0.4], 1 + Math.min(bend, 0.4));
+        });
+      }
+      const k = behind ? 0 : 1, dir = [X, Y][k], sign = Math.sign(dot(inward, dir)) || -1, foot = [0, 1, 2].map(i => (i === k ? 0 : i === 2 ? Math.min(size[2] * 0.72, girth(hub) * 0.8) : size[i] * 0.72));
+      let deep = 0;                                // how far the corners of the pack stand off the curved trunk
+      for (const u of [-1, 1]) for (const v of [-1, 1]) {
+        const corner = add(add(add(P.pos, dir, sign * size[k]), Z, u * foot[2]), k ? X : Y, v * (k ? foot[0] : foot[1]));
+        deep = Math.max(deep, Math.max(gap(hub, corner), 0));
+      }
+      deep = Math.min(deep + 0.012 * S, 0.4 * girth(hub));
+      const core = foot.map((x, i) => (i === k ? deep / 2 + 0.01 * S : x)), r = Math.min(...core) * 0.75;
+      keep(add(P.pos, dir, sign * (size[k] + deep / 2 - 0.005 * S)), P.quat, r, core.map(x => x - r), 2);
+      this.straps = { key, hub: hub.index, list };
+    }
+    const hub = this.limbs.find(p => p.index === this.straps.hub);
+    return this.straps.list.map(e => ({ part: P, r: e.r, core: e.core, taper: 0, kind: 9, text: BLANK, strap: e.strap || 0, pos: add(hub.pos, rotate(hub.quat, e.at)), quat: qmul(hub.quat, e.quat) }));
+  }
+
   nearest(pos) {
     let best = Infinity, at = 0;
-    this.parts.forEach((p, i) => {
+    this.limbs.forEach((p, i) => {
       const d = gap(p, pos);
       if (d < best) { best = d; at = i; }
     });
@@ -636,10 +747,11 @@ class Figure {
     const { fall, down } = this, lum = (1 - 0.72 * dim) * (1 - 0.5 * down) * quiet, key = lerp3(KEY, KEY_FALL, fall).map(x => x * (1 - 0.6 * dim) * (1 - 0.55 * down) * quiet);
     this.tint = lerp3(accent === null || accent === undefined ? VIOLET : fromHue(accent), ORANGE, fall); this.lum = lum;
     g[35] = this.scale; g[39] = fall; g.set([...key, lum, ...this.tint, (1 + 0.8 * down) / (1 - 0.55 * down)], 40);
-    g[60] = this.parts.length; g[61] = this.joints.length; g[62] = 0; g[63] = 0;
+    g[60] = this.limbs.length; g[61] = this.joints.length; g[62] = 0; g[63] = 0;
     const J = 76, A = J + 4 * (MAX_JOINTS + MAX_CONTACTS), Z = A + 4 * MAX_PARTS;
     this.joints.forEach((j, i) => g.set([...j.pos, Math.pow(this.loads[i], 1.3)], J + i * 4));
-    this.parts.forEach((p, i) => {
+    if (this.pack) g[60]++;
+    [...this.limbs, ...(this.pack ? [this.pack] : [])].forEach((p, i) => {
       const long = p.core.indexOf(Math.max(...p.core)), axis = [0, 0, 0]; axis[long] = p.core[long];
       const half = rotate(p.quat, axis), rad = p.r + (p.core[0] + p.core[1] + p.core[2] - p.core[long]) / 2;
       g.set([...add(p.pos, half, -1), rad], A + i * 4); g.set(add(p.pos, half), Z + i * 4);
@@ -652,22 +764,23 @@ class Figure {
     const put = (pos, rad, q, core, kind, m) => { if (k < MAX_SHAPES) I.set([...pos, rad, ...q, ...core, kind, ...m], 16 * (first + k++)); };
     const coat = role => B.style === 'raptor' ? +['torso', 'pelvis', 'tail', 'neck'].includes(role) : B.style === 'dog' || B.style === 'kangaroo' ? 2 * ['torso', 'pelvis', 'neck', 'tail'].includes(role)
       : B.style === 'caterpillar' ? 3 * ['segment', 'torso'].includes(role) : 4 * (role === 'torso');
-    this.parts.forEach((p, i) => {
+    this.limbs.forEach((p, i) => {
       const shade = HUB.has(p.role) && p.role !== 'foot' ? 1.1 : p.side < 0 ? 0.8 : 1.15;
       if (!B.clawed.has(i)) put(p.pos, p.r, p.quat, p.core, p.role === 'head' && B.visor ? 2 : 0, [shade, 0, p.taper, coat(p.role)]);
     });
-    for (const e of this.extras) put(e.pos, e.r, e.quat, e.core, e.kind, [1.1, 0, e.taper, 0]);
+    for (const e of this.extras) put(e.pos, e.r, e.quat, e.core, e.kind, [1.1, e.text || 0, e.taper, e.strap || 0]);
+    if (this.pack) { const p = this.pack; put(p.pos, p.r, p.quat, p.core, 9, [1.25, p.kg > 0 ? spell(p.kg) : BLANK, 0, 0]); }
     const link = (a, b, rad, shade = 0.6) => {                  // a dark connector that belongs to no physical part
       const d = sub(b, a), l = Math.hypot(...d);
       if (l > 1e-4) put(lerp3(a, b, 0.5), rad, fromY([d[0] / l, d[1] / l, d[2] / l]), [0, l / 2, 0], 5, [shade, 0, 0, 0]);
     };
-    for (const t of B.ties) { const p = this.parts[t.i], a = add(p.pos, rotate(p.quat, [0, t.y, 0])); link(a, this.onAxis(this.parts[t.hub], a), t.r, 1); }
-    const head = this.parts.find(p => p.role === 'head');
-    if (B.neck) link(head.pos, this.onAxis(this.parts[B.neck.i], head.pos), B.neck.r);
+    for (const t of B.ties) { const p = this.limbs[t.i], a = add(p.pos, rotate(p.quat, [0, t.y, 0])); link(a, this.onAxis(this.limbs[t.hub], a), t.r, 1); }
+    const head = this.limbs.find(p => p.role === 'head');
+    if (B.neck) link(head.pos, this.onAxis(this.limbs[B.neck.i], head.pos), B.neck.r);
     this.joints.forEach((j, i) => {
       const { limb, r: rad, flush, links } = B.pins[i] || { limb: -1, links: [] };
-      if (limb >= 0) put(j.pos, rad * (flush ? 0.42 : 0.72), this.parts[limb].quat, [0, 0, rad * (flush ? 0.66 : 0.55)], 4, [1, Math.pow(this.loads[i], 1.2), 0, 0]);
-      for (const l of links) link(j.pos, this.onAxis(this.parts[l.i], j.pos), l.r);
+      if (limb >= 0) put(j.pos, rad * (flush ? 0.42 : 0.72), this.limbs[limb].quat, [0, 0, rad * (flush ? 0.66 : 0.55)], 4, [1, Math.pow(this.loads[i], 1.2), 0, 0]);
+      for (const l of links) link(j.pos, this.onAxis(this.limbs[l.i], j.pos), l.r);
     });
     return k;
   }
@@ -675,7 +788,7 @@ class Figure {
 
 /* ---------- renderer ---------- */
 class BodyView extends Figure {
-  static features = { herd: HERD, flag: true, terrain: true, follow: true };
+  static features = { herd: HERD, flag: true, terrain: true, follow: true, cargo: true, obstacles: true };
 
   constructor(canvas, opts = {}) {
     super();
@@ -684,7 +797,7 @@ class BodyView extends Figure {
     this.ok = false; this.error = '';
     this.yaw = this.yawTo = HOME; this.pitch = this.pitchTo = 0.21; this.zoomNow = this.zoomTo = 1;
     this.frame = new Float32Array(76 + 4 * (MAX_JOINTS + MAX_CONTACTS + 2 * MAX_PARTS));
-    this.arrows = []; this.herd = []; this.shown = [];
+    this.arrows = []; this.herd = []; this.shown = []; this.blocks = []; this.warm = new Map();
     this.follow = opts.follow || 'fixed'; this.chase = +(this.follow === 'heading');  // 'heading': the camera turns with the body
     this.forget();
     let gl = null;
@@ -701,6 +814,7 @@ class BodyView extends Figure {
   static snapshot(sim) {
     return {
       time: sim.state ? sim.state.time : 0, com: [...sim.com], floor: floorOf(sim),
+      obstacles: (sim.obstacles || []).map(o => ({ pos: [...o.pos], quat: [...o.quat] })),
       parts: sim.parts.map(p => ({ pos: [...p.pos], quat: [...p.quat] })),
       joints: sim.joints.map(j => ({ pos: [...j.pos], load: j.load })),
     };
@@ -735,10 +849,11 @@ class BodyView extends Figure {
       const shape = shapeMesh(9), arrow = arrowMesh(24);
 
       this.vEmpty = vao();
-      this.vBody = vao(); buffer(AB, shape.v, ST); attribs(6, [[0, 3, 0], [1, 3, 3]]); buffer(EB, shape.idx, ST); this.nBody = shape.idx.length;
-      this.inst = new Float32Array(16 * MAX_SHAPES * (HERD + 1));
+      this.vBody = vao(); const bShape = buffer(AB, shape.v, ST); attribs(6, [[0, 3, 0], [1, 3, 3]]); const bShapeIdx = buffer(EB, shape.idx, ST); this.nBody = shape.idx.length;
+      this.inst = new Float32Array(16 * MAX_SHAPES * (HERD + 2));
       const slot = i => attribs(16, [2, 3, 4, 5].map(n => [n, 4, 4 * (n - 2) + 16 * MAX_SHAPES * i]), 1);
       this.bInst = buffer(AB, this.inst.byteLength, DY); slot(0);
+      this.vBlock = vao(); gl.bindBuffer(AB, bShape); attribs(6, [[0, 3, 0], [1, 3, 3]]); gl.bindBuffer(EB, bShapeIdx); gl.bindBuffer(AB, this.bInst); slot(HERD + 1);
       // a coarser mesh for shadows and for the herd
       const small = shapeMesh(4), bSmall = buffer(AB, small.v, ST); this.nSmall = small.idx.length; this.vSmall = []; let bIdx = null;
       for (let i = 0; i <= HERD; i++) {
@@ -767,7 +882,7 @@ class BodyView extends Figure {
       const sheet = document.createElement('canvas'), ink = sheet.getContext('2d'); sheet.width = GLYPH_W * GLYPHS.length; sheet.height = GLYPH_H;
       ink.fillStyle = '#000'; ink.fillRect(0, 0, sheet.width, sheet.height); ink.fillStyle = '#fff'; ink.textAlign = 'center'; ink.textBaseline = 'alphabetic';
       ink.font = '600 84px "Avenir Next", -apple-system, system-ui, "Segoe UI", sans-serif';
-      [...GLYPHS].forEach((ch, i) => { ink.save(); ink.translate((i + 0.5) * GLYPH_W, GLYPH_H - 13); if (ch === 'm') ink.scale(0.68, 0.68); ink.fillText(ch, 0, 0); ink.restore(); });
+      [...GLYPHS].forEach((ch, i) => { ink.save(); ink.translate((i + 0.5) * GLYPH_W, GLYPH_H - 13); if (ch === 'm' || ch === 'k' || ch === 'g') ink.scale(0.68, 0.68); ink.fillText(ch, 0, 0); ink.restore(); });
       this.tGlyph = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tGlyph);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, sheet); gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -784,7 +899,7 @@ class BodyView extends Figure {
   }
 
   // Clears everything that depends on earlier frames; used when a run starts again.
-  forget() { this.rest(); this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.weight = 0; this.rail = null; this.focus = null; this.track = null; this.turn = null; if (this.arrows) this.arrows.length = 0; }
+  forget() { this.rest(); this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.weight = 0; this.rail = null; this.focus = null; this.track = null; this.turn = null; if (this.warm) this.warm.clear(); if (this.arrows) this.arrows.length = 0; }
 
   resize() {
     const c = this.canvas, d = Math.min(window.devicePixelRatio || 1, 2);
@@ -802,17 +917,45 @@ class BodyView extends Figure {
     if (this.arrows.length > 4) this.arrows.shift();
   }
 
-  pick(clientX, clientY) {
+  ray(clientX, clientY) {
     const b = this.canvas.getBoundingClientRect();
     if (!this.cam || !b.width || !b.height) return null;
     const { eye, r, u, f, aspect } = this.cam;
     const x = ((clientX - b.left) / b.width * 2 - 1) * TAN * aspect, y = (1 - (clientY - b.top) / b.height * 2) * TAN;
-    const dir = norm(add(add(f, r, x), u, y));
-    let best = Infinity, part = -1;
-    const test = (p, i) => { const t = hitShape(p, toLocal(p, eye), unrotate(p.quat, dir)); if (t >= 0 && t < best) { best = t; part = i; } };
-    this.parts.forEach(test);
-    for (const e of this.extras) test(e, e.part);  // an ear or a hand counts as the part that carries it
-    return part < 0 ? null : { part, point: add(eye, dir, best), dir };
+    return { eye, dir: norm(add(add(f, r, x), u, y)) };
+  }
+
+  // What lies under the pointer: { part, point, dir }, { obstacle, point, dir } or null.
+  pick(clientX, clientY) {
+    const line = this.ray(clientX, clientY);
+    if (!line) return null;
+    const { eye, dir } = line;
+    let best = Infinity, part = -1, block = -1;
+    const test = (p, i, o = -1) => { const t = hitShape(p, toLocal(p, eye), unrotate(p.quat, dir)); if (t >= 0 && t < best) { best = t; part = i; block = o; } };
+    for (const p of this.limbs) test(p, p.index);
+    for (const e of this.extras) test(e, typeof e.part === 'number' ? this.limbs[e.part].index : e.part.index);  // an ear or a hand counts as the part that carries it
+    if (this.pack) test(this.pack, this.pack.index);
+    for (const o of this.blocks) if (o.index >= 0) test(o, -1, o.index);
+    return block >= 0 ? { obstacle: block, point: add(eye, dir, best), dir } : part < 0 ? null : { part, point: add(eye, dir, best), dir };
+  }
+
+  // Index in sim.obstacles, or -1 when there is none or the body is in front of it.
+  pickObstacle(clientX, clientY) { const hit = this.pick(clientX, clientY); return hit && hit.obstacle !== undefined ? hit.obstacle : -1; }
+
+  // The point of the ground under the pointer, { x, z } in metres, or null.
+  pickGround(clientX, clientY) {
+    const line = this.ray(clientX, clientY);
+    if (!line) return null;
+    const { eye, dir } = line, at = t => add(eye, dir, t), over = t => { const p = at(t); return dot(sub(p, this.onGround(p)), this.N); };
+    let t = -1;
+    if (!this.rough) t = dot(dir, this.N) < -1e-4 ? -over(0) / dot(dir, this.N) : -1;
+    else for (let a = 0, b = 0.05; b < 60; a = b, b *= 1.04) if (over(a) > 0 && over(b) <= 0) {
+      for (let i = 0; i < 18; i++) { const m = (a + b) / 2; if (over(m) > 0) a = m; else b = m; }
+      t = b; break;
+    }
+    if (!(t > 0 && t < 60)) return null;
+    const p = at(t);
+    return { x: p[0], z: p[2] };
   }
 
   draw(sim, opts = {}) {
@@ -825,6 +968,7 @@ class BodyView extends Figure {
     guests.forEach((h, i) => this.herd[i].take(h.sim, h.prev, opts.alpha, dt, { side: h.side || 0, level: this.level }));
     this.guests = guests.length;
     this.survey(sim, guests);
+    this.strew(sim, prev, opts.alpha === undefined ? 1 : clamp(opts.alpha, 0, 1), guests, dt, opts.ghost, opts.marked);
     this.animate(sim, st, dt, passed);
     this.steer(st, dt, passed);
     this.camera(dt);
@@ -869,6 +1013,32 @@ class BodyView extends Figure {
   // The point of the ground straight above or below a point.
   onGround(p) { const N = this.N; return this.rough ? [p[0], this.flat(p[0]) + this.bump(p[0], p[2]), p[2]] : add(p, N, this.level - dot(p, N)); }
 
+  // Obstacles near the main body, those of the herd's lanes included: { shape, pos, quat, index in sim.obstacles or -1, warmth after a touch }.
+  strew(sim, prev, a, guests, dt, ghost, marked) {
+    const list = [], S = this.scale, warm = this.warm;
+    for (const [i, w] of warm) { const n = w * Math.exp(-dt * 4); if (n < 0.02) warm.delete(i); else warm.set(i, n); }
+    const lane = (s, p, by, own) => {
+      const all = s.obstacles || [], old = p && p.obstacles && p.obstacles.length === all.length ? p.obstacles : null;
+      all.forEach((o, i) => {
+        const q = old && dist(old[i].pos, o.pos) < 0.5 ? old[i] : o, pos = add(lerp3(q.pos, o.pos, a), by), body = shapeOf(o);
+        if (dist(pos, this.com) > 10.5 * S + Math.max(...body.core)) return;
+        list.push({ ...body, taper: 0, kind: KINDS[o.kind] || KINDS.step, pos, quat: nlerp(q.quat, o.quat, a), index: own ? i : -1, heat: own ? warm.get(i) || 0 : 0 });
+      });
+    };
+    lane(sim, prev, [0, 0, 0], true);
+    guests.forEach((h, i) => { if (h.sim.obstacles && h.sim.obstacles !== sim.obstacles) lane(h.sim, h.prev, this.herd[i].moved || [0, 0, 0], false); });
+    if (ghost && Number.isFinite(ghost.x + ghost.z)) {
+      const o = { ...SAMPLES[ghost.kind] || SAMPLES.step, ...ghost }, body = shapeOf(o), p = this.onGround([ghost.x, 0, ghost.z]), quat = o.quat || qmul([0, 0, Math.sin(-this.lean() / 2), Math.cos(this.lean() / 2)], o.kind === 'log' ? [Math.SQRT1_2, 0, 0, Math.SQRT1_2] : [0, 0, 0, 1]);
+      const up = o.kind === 'log' ? o.size[0] : o.shape === 'sphere' ? o.size[0] * 0.2 : o.size[1];
+      list.push({ ...body, taper: 0, kind: KINDS[o.kind] || KINDS.step, pos: o.pos || add(p, this.N, up), quat, index: -1, heat: 0, ghost: true });
+    }
+    const chosen = list.find(o => o.index >= 0 && o.index === marked);
+    if (chosen) chosen.heat = 1;
+    this.blocks = list.length > MAX_SHAPES ? list.sort((x, y) => dist(x.pos, this.com) - dist(y.pos, this.com)).slice(0, MAX_SHAPES) : list;
+  }
+
+  lean() { return Math.atan2(this.N[0], this.N[1]); }
+
   // Which herd members are worth drawing, and how far they have faded.
   gather(guests) {
     const { eye, r, u, f, aspect, d } = this.cam;
@@ -897,26 +1067,28 @@ class BodyView extends Figure {
       let t = this.touch.find(q => q.part === part);
       if (!t) { t = { part, pos: p.pos, glow: 0, idle: 0, gone: 9 }; this.touch.push(t); }
       t.goal = (1 - Math.exp(-2.2 * p.force / Math.max(this.weight, 1))) * (1 - 0.8 * this.down);
-      const q = this.parts[part], sole = LEG.has(q.role), long = Math.max(q.r + Math.max(...q.core), 0.02 * S);
+      const q = this.limbs[part], sole = LEG.has(q.role), long = Math.max(q.r + Math.max(...q.core), 0.02 * S);
       // a new step: the foot was in the air, or it comes down somewhere else (at high speed the air time can fall between two frames)
       const landed = t.gone > 0.07 || dist(p.pos, t.from) > 2.4 * long;
       t.pos = landed ? p.pos : lerp3(t.pos, p.pos, ease(dt, 20)); t.seen = true;
       if (landed) t.from = p.pos;
+      const on = this.blocks.find(o => o.index >= 0 && gap(o, p.pos) < 0.02);   // it stepped on or ran into something
+      if (on) this.warm.set(on.index, Math.max(this.warm.get(on.index) || 0, Math.min(1, 0.3 + t.goal)));
       if (landed || t.idle > 2.2) {
-        t.wave = this.ripples.some(r => r.age < 0.2 && dist(r.pos, t.pos) < 0.14 * S) ? null : { pos: t.pos, power: 0, age: 0, soft: landed ? 1 : 0.35 };
+        t.wave = this.ripples.some(r => r.age < 0.2 && dist(r.pos, t.pos) < 0.14 * S) ? null : { pos: t.pos, power: 0, age: 0, soft: landed ? 1 : 0.35, warm: !!on };
         if (t.wave) { this.ripples.push(t.wave); if (this.ripples.length > 24) this.ripples.shift(); }
         t.idle = 0;
       }
       if (t.wave && t.wave.age < 0.15) t.wave.power = Math.max(t.wave.power, t.goal * t.wave.soft); // the ring is as strong as the impact
       // footprint: stamped where the foot presses hardest, and left there
-      if (st.alive !== false && (sole || !this.parts.some(e => LEG.has(e.role)))) {
+      if (on) t.print = null;
+      if (!on && st.alive !== false && (sole || !this.limbs.some(e => LEG.has(e.role)))) {
         const again = t.print && t.print.at && t.print.age < 0.06 && dist(t.print.at, p.pos) < 1.2 * long;  // a foot that chatters leaves one print
         if ((landed && !again) || !t.print) { t.print = { age: 0, power: 0 }; this.prints.push(t.print); if (this.prints.length > MAX_PRINTS) this.prints.shift(); }
         if (t.goal > t.print.power) {
-          const ax = [0, 1, 2].map(k => { const e = [0, 0, 0]; e[k] = q.core[k] + q.r; const w = rotate(q.quat, e); return add(w, N, -dot(w, N)); }).sort((a, b) => Math.hypot(...b) - Math.hypot(...a));
-          if (dot(ax[0], this.toward(this.facing)) < 0) ax[0] = ax[0].map(x => -x);
-          const at = sole ? q.pos : t.pos, side = cross(F, N);
-          Object.assign(t.print, { at: p.pos, claw: this.body.clawed.has(part), pos: this.onGround(at), long: long * 1.2, wide: clamp(Math.hypot(...ax[1]) / long * 1.15, 0.3, 1), turn: Math.atan2(dot(ax[0], side), dot(ax[0], F)), power: t.goal });
+          const o = outline(q, F, N), back = dot(o.axis, this.toward(this.facing)) < 0;
+          const at = sole ? q.pos : t.pos;
+          Object.assign(t.print, { at: p.pos, claw: this.body.clawed.has(part), pos: this.onGround(at), long: long * 1.2, wide: clamp(o.wide / long * 1.15, 0.3, 1), turn: o.turn + (back ? Math.PI : 0), power: t.goal });
         }
       }
       t.gone = 0; t.idle += passed;
@@ -940,7 +1112,7 @@ class BodyView extends Figure {
   // How far the drawn body reaches from its centre of mass along a direction: back, front, up, left, right.
   reach(F) {
     const { N } = this, side = cross(F, N), out = [0, 0, 0, 0, 0];
-    for (const p of [...this.parts, ...this.extras]) {
+    for (const p of [...this.limbs, ...this.extras, ...(this.pack ? [this.pack] : [])]) {
       const l = p.core, x = rotate(p.quat, [l[0], 0, 0]), y = rotate(p.quat, [0, l[1], 0]), z = rotate(p.quat, [0, 0, l[2]]);
       const half = a => Math.abs(dot(x, a)) + Math.abs(dot(y, a)) + Math.abs(dot(z, a)) + p.r, c = sub(p.pos, this.com);
       const f = dot(c, F), s = dot(c, side), hf = half(F), hs = half(side);
@@ -1048,8 +1220,17 @@ class BodyView extends Figure {
       m.n = m.fig.shapes(this.inst, MAX_SHAPES * (i + 1));
     });
 
+    // obstacles: after the bodies in the same buffer
+    this.blocks.forEach((o, i) => this.inst.set([...o.pos, o.r, ...o.quat, ...o.core, o.kind, o.index < 0 ? 0.55 : 1, o.heat, 0, o.ghost ? 1 : 0], 16 * (MAX_SHAPES * (HERD + 1) + i)));
+
     const P = this.sprites; k = 0;
     const sprite = (pos, size, col, a, kind, t, turn = 0, wide = 1) => { if (k < MAX_SPRITES && a > 0.002) P.set([...pos, size, ...col.map(x => Math.pow(x, 1 / 2.2)), a, kind, t, turn, wide], 12 * k++); };
+    for (const o of this.blocks) {
+      const e = outline(o, this.F, N), fade = 1 - smooth(6, 10, dist(o.pos, this.com) / S), base = this.onGround(o.pos), lift = Math.max(0, dot(sub(o.pos, base), N) - (Math.abs(dot(rotate(o.quat, [o.core[0], 0, 0]), N)) + Math.abs(dot(rotate(o.quat, [0, o.core[1], 0]), N)) + Math.abs(dot(rotate(o.quat, [0, 0, o.core[2]]), N)) + o.r)), near = fade * Math.exp(-lift * 14);
+      const long = e.long + 0.07 * S, wide = clamp((e.wide + 0.07 * S) / long, 0.05, 1);
+      sprite(base, long * 1.15, WHITE, 0.8 * near, 4, 0, e.turn, wide);
+      sprite(base, long * 1.3, ORANGE, (0.10 + 0.2 * o.heat) * near * (o.index < 0 ? 0.5 : 1), 3, 0, e.turn, wide);
+    }
     for (const { fig, fade } of this.shown) sprite(this.onGround(add(fig.com, this.toward(fig.facing), fig.body.middle * 0.6)), fig.body.length * 0.42, WHITE, 0.55 * (1 - fade), 4, 0, fig.facing, clamp(fig.body.width / fig.body.length * 1.4, 0.3, 1));
     this.prints.forEach((p, i) => {
       if (!p.power) return;
@@ -1059,7 +1240,7 @@ class BodyView extends Figure {
     });
     this.joints.forEach((j, i) => sprite(j.pos, 0.15 * S, YELLOW, 0.24 * Math.pow(this.loads[i], 1.5) * lum, 0, 0));
     for (const t of this.touch) sprite(t.pos, 0.24 * S, SKY, 0.20 * t.glow * lum, 2, 0);
-    for (const q of this.ripples) { const e = this.reducedMotion ? 0.35 : 1 - Math.pow(1 - q.age, 2.4); sprite(q.pos, 0.32 * S, SKY, 0.75 * q.power * Math.pow(1 - q.age, 1.7) * lum, 1, 0.12 + 0.8 * e); }
+    for (const q of this.ripples) { const e = this.reducedMotion ? 0.35 : 1 - Math.pow(1 - q.age, 2.4); sprite(q.pos, 0.32 * S * (q.warm ? 0.7 : 1), q.warm ? ORANGE : SKY, 0.75 * q.power * Math.pow(1 - q.age, 1.7) * lum, 1, 0.12 + 0.8 * e); }
     for (const a of this.arrows) sprite(a.point, (0.05 + 0.13 * a.age) * S, WHITE, 0.5 * Math.pow(1 - a.age, 3), 0, 0);
     this.nSprite = k;
 
@@ -1077,7 +1258,7 @@ class BodyView extends Figure {
     // sideways support: two faint rails beside the body, and a tether to each
     this.nRail = 0;
     if (this.held > 0.01) {
-      const hub = this.parts.find(p => p.role === 'pelvis') || this.parts.find(p => p.role === 'torso') || this.parts[0], side = cross(this.F, N), a = this.held * 0.3 + Math.min(this.held * 8, 1) * 0.22;
+      const hub = this.limbs.find(p => p.role === 'pelvis') || this.limbs.find(p => p.role === 'torso') || this.limbs[0], side = cross(this.F, N), a = this.held * 0.3 + Math.min(this.held * 8, 1) * 0.22;
       const strip = (from, to, w, alpha) => { for (let i = 0; i < RAIL_N; i++) { const t = i / (RAIL_N - 1), p = lerp3(from, to, t), e = norm(cross(sub(to, from), sub(eye, p))); for (const s of [-1, 1]) { T.set([...add(p, e, s * w), s, a * alpha(t)], 5 * k); k++; } } };
       for (const s of [-1, 1]) {
         const at = add(hub.pos, side, s * (B.half + 0.16 * S));
@@ -1110,6 +1291,15 @@ class BodyView extends Figure {
     this.shown.forEach((m, i) => { gl.bindBuffer(gl.UNIFORM_BUFFER, this.bFrames[i]); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, m.g); });
     if (this.nSprite) load(this.bSprite, this.sprites, 12 * this.nSprite);
     load(this.bTrail, this.strip, 5 * this.nStrip);
+    const blocks = this.blocks.length;
+    if (blocks) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.bInst); gl.bufferSubData(gl.ARRAY_BUFFER, 64 * MAX_SHAPES * (HERD + 1), this.inst, 16 * MAX_SHAPES * (HERD + 1), 16 * blocks);
+    }
+    const obstacles = () => {
+      if (!blocks) return;
+      gl.bindVertexArray(this.vBlock);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.nBody, gl.UNSIGNED_SHORT, 0, blocks); gl.bindVertexArray(this.vBody);
+    };
     const bodies = () => gl.drawElementsInstanced(gl.TRIANGLES, this.nBody, gl.UNSIGNED_SHORT, 0, this.nInst);
 
     const small = (i, n) => { gl.bindVertexArray(this.vSmall[i]); gl.drawElementsInstanced(gl.TRIANGLES, this.nSmall, gl.UNSIGNED_SHORT, 0, n); };
@@ -1121,7 +1311,7 @@ class BodyView extends Figure {
     let u = use(this.pBody);
     gl.uniform1i(u.uPass, 2);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2);
-    small(0, this.nInst); this.shown.forEach((m, i) => small(i + 1, m.n)); gl.disable(gl.POLYGON_OFFSET_FILL);
+    small(0, this.nInst); this.shown.forEach((m, i) => small(i + 1, m.n)); obstacles(); gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.bindTexture(gl.TEXTURE_2D, this.tShadow);
     gl.clearColor(0.035, 0.047, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -1130,9 +1320,9 @@ class BodyView extends Figure {
     u = use(this.pSky); gl.uniform2f(u.uTan, TAN * aspect, TAN); gl.bindVertexArray(this.vEmpty); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
     u = use(this.pBody); gl.bindVertexArray(this.vBody);
-    if (!this.rough) { gl.uniform1i(u.uPass, 1); gl.frontFace(gl.CW); bodies(); gl.frontFace(gl.CCW); }
+    if (!this.rough) { gl.uniform1i(u.uPass, 1); gl.frontFace(gl.CW); bodies(); obstacles(); gl.frontFace(gl.CCW); }
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.uniform1i(u.uPass, 0); bodies();
+    gl.uniform1i(u.uPass, 0); bodies(); obstacles();
     this.shown.forEach((m, i) => { gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrames[i]); small(i + 1, m.n); });
     if (this.shown.length) gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrame);
     gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -1180,7 +1370,7 @@ class BodyView extends Figure {
     if (!gl) return;
     c.removeEventListener('webglcontextlost', this.onLost); c.removeEventListener('webglcontextrestored', this.onBack);
     for (const p of [this.pBody, this.pFloor, this.pSky, this.pSprite, this.pTrail, this.pArrow]) if (p) gl.deleteProgram(p.p);
-    for (const v of [...(this.vSmall || []), this.vEmpty, this.vBody, this.vSprite, this.vTrail, this.vArrow]) if (v) gl.deleteVertexArray(v);
+    for (const v of [...(this.vSmall || []), this.vBlock, this.vEmpty, this.vBody, this.vSprite, this.vTrail, this.vArrow]) if (v) gl.deleteVertexArray(v);
     for (const b of this.buffers || []) gl.deleteBuffer(b);
     for (const t of [this.tShadow, this.tGlyph, this.tHeight]) if (t) gl.deleteTexture(t);
     if (this.fShadow) gl.deleteFramebuffer(this.fShadow);

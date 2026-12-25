@@ -183,6 +183,7 @@ output { font-weight: 600; }
 /* ---------- walk: the 3D stage ---------- */
 .stage canvas { cursor: grab; touch-action: pan-y; }
 .stage canvas.aiming { cursor: crosshair; }
+.stage canvas.placing { cursor: copy; }
 .stage canvas.turning { cursor: grabbing; }
 .stage::after { content: ""; position: absolute; inset: 0; border-radius: 4px; box-shadow: inset 0 0 0 1px #2a3546; pointer-events: none; }
 .comparing .lane + .lane .view-hint { display: none; }
@@ -273,6 +274,38 @@ header [hidden] { display: none !important; }
 .comparing .walked .row small { font-size: 12px; }
 .comparing .getup .seg { flex: 1; }
 
+.keep { display: flex; align-items: center; gap: 12px; margin-top: -4px; }
+.keep .train-note { flex: 1; margin: 0; }
+.keep .btn { flex: none; }
+.origin h2 { white-space: nowrap; margin-right: 4px; }
+.train-in h2 { justify-content: flex-start; gap: 12px; margin-bottom: 5px; }
+.train-in h2 .hint { margin: 0; font-weight: 400; }
+.train-in .seg { flex: 1; }
+.train-in .seg button { flex: 1 1 auto; padding: 0 6px; font-size: 13px; }
+.worlds { border-collapse: collapse; font-size: 13px; }
+.worlds:empty { display: none; }
+.worlds th { color: var(--muted); font-weight: 400; text-align: right; padding: 0 0 1px 10px; white-space: nowrap; }
+.worlds tr > :first-child { text-align: left; padding-left: 0; }
+.worlds td { text-align: right; font-weight: 600; padding-left: 10px; white-space: nowrap; }
+.worlds .less td { color: var(--muted); font-weight: 400; }
+.worlds .now { color: #fff; }
+.brains-panel { flex: 1 1 0; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.keep-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.keep-form label { flex: 1 0 100%; font-weight: 600; }
+.brains-panel input[type="text"] { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 10px; background: var(--well); color: var(--text); font: inherit; }
+.kept { flex: 1 1 0; min-height: 0; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.kept li { padding: 11px 2px; box-shadow: 0 1px #1f2836; }
+.kept .title { display: flex; gap: 10px; align-items: baseline; font-weight: 600; font-size: 15px; }
+.kept .title small { margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; }
+.kept .title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kept p { color: var(--muted); font-size: 13px; }
+.kept p b { color: #c6d0dc; }
+.kept .metres-in { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.kept .does { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 5px; }
+.kept .does .link { margin: 0; }
+.kept .does .armed { color: #ffb48a; }
+.kept .title input[type="text"] { height: 28px; }
+
 /* ---------- two creatures side by side, controls in the right column ---------- */
 .app.comparing {
   --arena: min(calc((100vw - 2 * var(--gap) - 352px) / 2), calc((100dvh - 380px) * 1.4));
@@ -295,7 +328,16 @@ header [hidden] { display: none !important; }
 .comparing .raster { min-width: 0; padding-bottom: 14px; }
 .comparing .raster small, .comparing .families small, .comparing .herd-panel .row small { display: none; }
 .comparing .sliders { gap: 14px 20px; }
+.comparing .keep, .comparing .train-in .field { flex-wrap: wrap; }
+.comparing .train-in .seg { flex-wrap: wrap; }
+.comparing .train-in .hint { display: none; }
+.comparing .keep .btn { flex: 1; }
+.comparing .worlds { display: block; overflow-x: auto; }
+.comparing .obstacles .field { flex-wrap: wrap; }
+.comparing .tabs button { font-size: 14px; }
 .comparing .settings { row-gap: 4px; }
+.comparing .settings h2 { font-size: 12px; letter-spacing: -.01em; }
+.comparing .settings { column-gap: 14px; }
 .comparing .settings .slider, .comparing .settings .slider input { height: 24px; }
 #walk-mode.comparing .chart.food { min-height: 92px; }
 #walk-mode.comparing .run .btn { height: 40px; }
@@ -323,11 +365,16 @@ header [hidden] { display: none !important; }
   #walk-mode:not(.comparing) .controls { gap: 20px; }
   .settings { column-gap: 18px; }
   .pace { width: 140px; }
+  .train-in .seg button { padding: 0 4px; font-size: 12.5px; }
+  .train-in .btn, .origin .btn { padding: 0 9px; }
+  .worlds { font-size: 12.5px; }
+  .worlds th, .worlds td { padding-left: 6px; }
+  .origin { gap: 6px; }
   .bar .hint { display: none; }
   .origins button { padding: 0 7px; font-size: 13px; }
   .run { gap: 18px; }
 }
-@media (min-width: 1181px) and (max-width: 1300px) { #walk-mode:not(.comparing) .controls { gap: 12px; } #walk-mode:not(.comparing) .controls .seg button { padding: 0 9px; } .raster small, .chart small:not(.best) { display: none; } }
+@media (min-width: 1181px) and (max-width: 1300px) { #walk-mode:not(.comparing) .controls { gap: 12px; } #walk-mode:not(.comparing) .controls .seg button { padding: 0 6px; font-size: 13px; } #walk-mode:not(.comparing) .controls .btn { padding: 0 9px; } #walk-mode:not(.comparing) .kick .btn { padding: 0 16px; } #walk-mode:not(.comparing) .kick .slider { min-width: 80px; } .origins button { padding: 0 5px; font-size: 12.5px; } .train-in .seg button { padding: 0 2px; font-size: 12px; } .raster small, .chart small:not(.best) { display: none; } }
 
 @media (min-width: 1181px) and (max-height: 840px) {
   .train-panel { gap: 8px; }
@@ -336,7 +383,7 @@ header [hidden] { display: none !important; }
   .comparing .controls .hint { display: none; }
   .settings .hint { display: none; }
   .world-panel { gap: 14px; }
-  .world-panel .sliders { row-gap: 12px; }
+  .world-panel .sliders { row-gap: 9px; }
   .herd-panel { gap: 12px; }
 }
 
@@ -371,6 +418,10 @@ header [hidden] { display: none !important; }
   .files { flex-wrap: wrap; }
 }
 @media (max-width: 560px) {
+  .train-in .field, .train-in .seg, .keep, .keep-form { flex-wrap: wrap; }
+  .train-in .seg { flex: 1 0 100%; }
+  .brains-panel, .kept { flex: none; }
+  .kept { overflow: visible; }
   .settings { grid-template-columns: 1fr 1fr; gap: 14px 20px; }
   .sliders { column-gap: 20px; }
   .sliders .hint { white-space: normal; }

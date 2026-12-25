@@ -40,12 +40,13 @@
   let train = creature.train;
 
   const NAMES = { gen1: "Untrained", final: "Evolved", notax: "Evolved, free spikes", gradient: "Trained", yours: "Your brain" };
-  const nameOf = key => NAMES[key] || creature.brains[key].label;
-  const TABS = ["watch", "world", "train", "herd"];
+  const nameOf = key => (key === "saved" ? creature.savedName : NAMES[key] || creature.brains[key].label);
+  const TABS = ["watch", "world", "train", "herd", "brains"];
+  const panel = name => $(name === "brains" ? "brains-panel" : name);
   const SENSES = { normal: "It feels its tilt, joints and feet.", numb: "It feels nothing, only its rhythm." };
 
   const state = {
-    compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true, camera: "behind",
+    compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true, camera: "behind", tool: null, placed: [],
     speed: 1, paused: false, tab: "watch", command: null, herd: false,
   };
 
@@ -54,15 +55,16 @@
   const plain = ({ step, unit }) => value => `${Number(value.toFixed(digits(step)))}${unit ? ` ${unit}` : ""}`;
   const share = value => `${Math.round(value * 100)}%`;
   const HINTS = {
-    terrain: "Bumps under the feet.", friction: "Low is slippery, like ice.", load: "Carried on the back.",
+    terrain: "Bumps under the feet.", friction: "Low is slippery, like ice.", load: "Strapped on, up to 20 kg.", cargo: "Strapped on, up to 20 kg.", clutter: "Strewn along the way.",
     wind: v => (v === 0 ? "No wind." : `Blows to the ${v > 0 ? "right" : "left"} of the track.`), strength: "Power of the muscles.", sag: "How late it feels its body.",
   };
+  const NAMED = { load: "Weight on its back", cargo: "Weight on its back", clutter: "Obstacles", sag: "Slow senses" };
   const WORLD = [
     { key: "tilt", label: "Floor tilt", min: -10, max: 10, step: 0.5, value: 0, show: v => `${v}°`,
       hint: v => (v === 0 ? "The floor is level." : v > 0 ? "The track goes uphill." : "The track goes downhill.") },
     { key: "gravity", label: "Gravity", min: 1, max: 20, step: 0.01, value: creature.cfg.gravity, show: v => `${v.toFixed(1)} m/s²`,
       hint: () => `Earth has ${creature.cfg.gravity.toFixed(1)}.` },
-    ...(BodySim.settings || []).map(s => ({ ...s, show: s.key === "terrain" || s.key === "strength" ? share : plain(s), hint: HINTS[s.key] || "" })),
+    ...(BodySim.settings || []).map(s => ({ ...s, label: NAMED[s.key] || s.label, show: ["terrain", "strength", "clutter"].includes(s.key) ? share : plain(s), hint: HINTS[s.key] || "" })),
   ];
   for (const { key, value } of WORLD) state.world[key] = value;
   // Everything a preset does not name is normal.
@@ -71,7 +73,8 @@
     ["ice", "Ice", { friction: 0.2 }, "Hardly any grip."],
     ["moon", "Moon", { gravity: 1.62 }, "A sixth of the weight."],
     ["storm", "Storm", { wind: 0.6 * (WORLD.find(s => s.key === "wind")?.max || 0), friction: 0.7 }, "Side wind on wet ground."],
-    ["rough", "Rough ground", { terrain: 0.7 }, "Bumps under every step."],
+    ["rough", "Rough", { terrain: 0.7 }, "Bumps under every step."],
+    ["obstacles", "Obstacles", { clutter: 0.5 }, "Logs, steps, stones and crates."],
   ].filter(([, , changes]) => Object.keys(changes).every(key => key in state.world));
   const presetWorld = changes => Object.fromEntries(WORLD.map(({ key, value }) => [key, changes[key] ?? value]));
   const inWorld = changes => Object.entries(presetWorld(changes)).every(([key, value]) => Math.abs(value - state.world[key]) < 1e-6);
@@ -81,9 +84,12 @@
     { key: "pop", label: "Brains", min: 40, max: 400, step: 10, show: String, hint: "in every generation" },
     { key: "mutation", label: "Mutation", min: 0.25, max: 4, step: 0.05, show: v => `${Number(v.toFixed(2))}x`, hint: "how much children change" },
     { key: "pushes", label: "Kicks", min: 0, max: 1, step: 0.05, show: share, hint: "teach it to catch itself" },
-    { key: "terrain", label: "Bumps", min: 0, max: 1, step: 0.05, show: share, hint: "rough ground to learn on" },
     { key: "lifeTime", label: "Time limit", min: 8, max: 30, step: 1, show: v => `${v} s`, hint: "for one try" },
   ];
+  const OWN = "Own world";                          // the training world made with the sliders
+  const worldName = key => (key === "own" ? OWN : PRESETS.find(([k]) => k === key)[1]);
+  const canTrainIn = "world" in new BodyTrainer({ body: creature.key });
+
   const GET_UP = "echospike.walk.getup";            // remembers the switch
   try { state.autoGetUp = localStorage.getItem(GET_UP) !== "off"; } catch { /* storage is switched off */ }
 
@@ -109,9 +115,14 @@
       families: null,        // { list, count } of the latest generation
       top: [], events: [],   // its best brains, and what happened so far
       settings: {},          // training settings chosen before or during the training
+      world: { key: "normal", own: null, mix: [] },   // where it trains; mix holds several keys, own the sliders at that time
+      stages: [],            // { name, from, to }: the worlds it went through
+      byWorld: {},           // name: { now, best }, metres in the tests
+      keptAt: 0,             // generation that is also in My brains
       dist: [], rate: [],    // chart points { x, y, spread }
       pace: [],              // milliseconds of recent generations
       showNext: false,       // switch the stage to this brain once it exists
+      saving: 0,             // milliseconds the last snapshot took
       waiting: false,        // paused only because another creature or mode is on screen
       note: ["", false], fileNote: ["", false],
       savedAt: 0, changed: false, redraw: true,
@@ -157,6 +168,7 @@
       let weights = creature.brains[this.brain];
       this.accent = null;
       this.generation = 0;
+      if (this.brain === "saved") this.generation = weights.generation || 0;
       if (this.brain === "yours") {
         const { generation, brain } = record ? record.life : shownBrain();
         weights = brain;
@@ -191,9 +203,10 @@
       this.wanted = JSON.stringify(this.world());
       const best = creature.records[this.brain];     // the flag stands still while a life passes it
       this.flag = best?.distance >= 1 ? best.x : null;
-      if (record) this.repeat();
+      if (record) this.perform(this.sim, "world", this.life.log[this.cursor++].value);
       else this.act("world", this.world());
       this.sim.reset(this.life.seed);
+      if (!record) for (const thing of state.placed) this.act("place", thing);
       if (state.herd && !record && !state.compare && this.brain === "yours") this.gatherHerd();
       this.showName();
       this.view.forget();
@@ -213,6 +226,7 @@
         const sim = new BodySim(brain, { body: creature.key });
         this.perform(sim, "world", this.world());
         sim.reset(this.life.seed);
+        for (const thing of state.placed) this.perform(sim, "place", thing);
         return { sim, prev: BodyView.snapshot(sim), accent: hueOf(family || brain.family), dim: 0, side: -(i + 1) * LANE_WIDTH };   // behind the shown one, as the camera sees it
       });
     }
@@ -242,6 +256,10 @@
       else if (what === "push") sim.push(value.part, sim.parts[value.part].pos.map((v, i) => v + value.offset[i]), value.impulse);
       else if (what === "flip") sim.flip();
       else if (what === "getUp") sim.getUp();
+      else if (what === "place") sim.addObstacle(value.kind, value.x, value.z, { size: value.size });
+      else if (what === "erase") sim.removeObstacle(value);
+      else if (what === "move") sim.moveObstacle(value.index, value.x, value.z);
+      else if (what === "clear") sim.clearObstacles();
     }
 
     // Everything the visitor does goes through here. During a replay it takes over from the recording.
@@ -249,7 +267,7 @@
       if (this.replaying) this.takeOver();
       if (!this.over) this.life.log.push({ tick: this.ticks, what, value });
       this.perform(this.sim, what, value);
-      for (const { sim } of this.herd) if (what === "world" || sim.state.alive) this.perform(sim, what, value);
+      for (const { sim } of this.herd) if (!["kick", "push"].includes(what) || sim.state.alive) this.perform(sim, what, value);
     }
 
     takeOver() {
@@ -352,7 +370,7 @@
     draw(alpha, dt) {
       const { view, problem } = this;
       problem.hidden = view.ok;
-      if (view.ok) view.draw(this.sim, { alpha, prev: this.previous, dt, accent: this.accent, dim: this.over ? 0.25 : 0, herd: this.herd, flag: this.flag });
+      if (view.ok) view.draw(this.sim, { alpha, prev: this.previous, dt, accent: this.accent, dim: this.over ? 0.25 : 0, herd: this.herd, flag: this.flag, ghost: this.ghost, marked: this.marked ?? -1 });
       else if (problem.textContent !== view.error) problem.textContent = view.error;
       const { skill, recovering } = this.sim.state, doing = this.over ? "" : skill === "flip" ? "flip" : skill === "getup" ? "getting up" : recovering ? "catching itself" : "";
       this.doing.hidden = !doing;
@@ -509,12 +527,24 @@
       ring.setAttribute("cy", y);
       aim.toggleAttribute("hidden", false);
     };
-    const finish = () => { drag = null; aim.toggleAttribute("hidden", true); canvas.classList.remove("turning"); };
+    // The view also finds obstacles; only a part of the body can be kicked.
+    const bodyAt = ({ clientX, clientY }) => { const hit = view.pick(clientX, clientY); return hit?.part === undefined ? null : hit; };
+    // Obstacles: a chosen tool places or erases with a click; without one they can be dragged.
+    const thingAt = ({ clientX, clientY }) => (drawable.obstacles ? view.pickObstacle(clientX, clientY) : -1);
+    const groundAt = ({ clientX, clientY }) => view.pickGround(clientX, clientY);
+    const hover = event => {
+      const index = thingAt(event), ground = state.tool && state.tool !== "erase" && index < 0 ? groundAt(event) : null;
+      lane.marked = index;
+      lane.ghost = ground && { kind: state.tool, ...ground };
+      canvas.classList.toggle("placing", Boolean(lane.ghost) || index >= 0);
+    };
+    canvas.addEventListener("pointerleave", () => { if (!drag) { lane.ghost = null; lane.marked = -1; } });
+    const finish = () => { lane.ghost = null; lane.marked = -1; drag = null; aim.toggleAttribute("hidden", true); canvas.classList.remove("turning"); };
 
     // One finger up or down on the background scrolls the page; on the body, or with two fingers, it does not.
     canvas.addEventListener("touchstart", event => {
       const [touch] = event.touches;
-      if (event.touches.length > 1 || view.pick(touch.clientX, touch.clientY)) event.preventDefault();
+      if (event.touches.length > 1 || state.tool || bodyAt(touch) || thingAt(touch) >= 0) event.preventDefault();
     }, { passive: false });
 
     canvas.addEventListener("pointerdown", event => {
@@ -522,13 +552,16 @@
       fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       canvas.setPointerCapture(event.pointerId);
       if (fingers.size === 2) { finish(); spread = gap(); return; }
-      const hit = lane.over ? null : view.pick(event.clientX, event.clientY);
+      const hit = lane.over ? null : bodyAt(event);
       if (hit) {
         const centre = view.parts[hit.part].pos;
         drag = { hit, offset: hit.point.map((v, i) => v - centre[i]), x: event.clientX, y: event.clientY };
         drawAim(event);
+      } else if (thingAt(event) >= 0) {
+        const index = thingAt(event);
+        drag = { index, kind: lane.sim.obstacles[index].kind, x: event.clientX, y: event.clientY };
       } else {
-        drag = { x: event.clientX, y: event.clientY };
+        drag = { from: [event.clientX, event.clientY], x: event.clientX, y: event.clientY };
         canvas.classList.add("turning");
       }
     });
@@ -539,8 +572,16 @@
         if (spread > 0) zoomAll(now / spread);
         spread = now;
       } else if (!drag) {
-        canvas.classList.toggle("aiming", !lane.over && Boolean(view.pick(event.clientX, event.clientY)));
+        const body = !lane.over && Boolean(bodyAt(event));
+        canvas.classList.toggle("aiming", body);
+        if (drawable.obstacles && !body) hover(event);
+        else { lane.ghost = null; lane.marked = -1; }
       } else if (drag.hit) drawAim(event);
+      else if (drag.index >= 0) {
+        const ground = state.tool === "erase" ? null : groundAt(event);
+        lane.marked = drag.index;
+        lane.ghost = ground && { kind: drag.kind, ...ground };
+      }
       else {
         turnAll(event.clientX - drag.x, event.clientY - drag.y);
         drag.x = event.clientX;
@@ -550,6 +591,13 @@
     canvas.addEventListener("pointerup", event => {
       fingers.delete(event.pointerId);
       if (drag?.hit) pushAll(drag.hit.part, drag.offset, impulseOf(lane, drag.hit, event.clientX - drag.x, event.clientY - drag.y));
+      else if (drag?.index >= 0) {
+        if (state.tool === "erase") eraseThing(lane, drag.index);
+        else if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 5 && groundAt(event)) moveThing(lane, drag.index, groundAt(event));
+      } else if (drag?.from && state.tool && state.tool !== "erase" && Math.hypot(event.clientX - drag.from[0], event.clientY - drag.from[1]) < 6) {
+        const ground = groundAt(event);
+        if (ground) placeThing(state.tool, ground);
+      }
       finish();
     });
     canvas.addEventListener("pointercancel", event => { fingers.delete(event.pointerId); finish(); });
@@ -567,6 +615,38 @@
       else return;
       event.preventDefault();
     });
+  }
+
+  /* ---------------------------------------------------------------- obstacles */
+
+  // The visitor's own obstacles come back with every try, in the same size. The body may change their order,
+  // but no two have exactly the same size, so that is how they are found again.
+  const mine = (lane, index) => {
+    const { kind, size } = lane.sim.obstacles[index];
+    return state.placed.findIndex(thing => thing.kind === kind && thing.size.every((v, i) => Math.abs(v - size[i]) < 1e-6));
+  };
+
+  function placeThing(kind, { x, z }) {
+    const thing = { kind, x, z }, before = lanes[0].sim.obstacles.length;
+    lanes[0].act("place", thing);
+    if (lanes[0].sim.obstacles.length === before) { $("tool-hint").textContent = "The ground is full. Erase some first."; return; }
+    thing.size = [...lanes[0].sim.obstacles.at(-1).size];
+    lanes.slice(1).forEach(lane => lane.act("place", thing));
+    state.placed.push(thing);
+    refresh();
+  }
+
+  function eraseThing(lane, index) {
+    const own = mine(lane, index);
+    lanes.forEach(l => { if (index < l.sim.obstacles.length) l.act("erase", index); });
+    if (own >= 0) state.placed.splice(own, 1);
+    refresh();
+  }
+
+  function moveThing(lane, index, { x, z }) {
+    const own = mine(lane, index);
+    lanes.forEach(l => { if (index < l.sim.obstacles.length) l.act("move", { index, x, z }); });
+    if (own >= 0) state.placed[own] = { ...state.placed[own], x, z };
   }
 
   /* ---------------------------------------------------------------- tries */
@@ -729,6 +809,10 @@
     $("getup-hint").textContent = lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
     $("sense-hint").textContent = SENSES[state.senses];
     press("presets", value => inWorld(PRESETS.find(([key]) => key === value)[2]));
+    $("obstacle-box").hidden = !drawable.obstacles || !lanes[0].sim.addObstacle;
+    press("tools", value => value === state.tool);
+    $("tool-hint").textContent = state.tool === "erase" ? "Click an obstacle to remove it." : state.tool ? "Click on the ground. Drag to move."
+      : "It cannot see them, it only feels them.";
     const preset = PRESETS.find(([, , changes]) => inWorld(changes));
     $("preset-hint").textContent = preset ? preset[3] : "Your own mix, set in the World tab.";
     showSliders.forEach(show => show());
@@ -745,6 +829,7 @@
 
   // How the brain on stage came to be
   function origin({ brain, generation }) {
+    if (brain === "saved") return `saved by you after ${count(generation)} generation${generation === 1 ? "" : "s"}`;
     if (brain === "yours") {
       const start = train.startedFrom === "random" ? "" : `started from the ${nameOf(train.startedFrom).toLowerCase()} brain and `;
       return `${start}evolved by you for ${count(generation)} generation${generation === 1 ? "" : "s"}`;
@@ -825,8 +910,8 @@
   // Everything on the page that depends on the creature
   function fillCreature() {
     const { ready, trainable, cfg, best } = creature;
-    fillButtons("brains", [...ready.map(key => [key, nameOf(key)]), ["yours", "Your brain"]]);
-    fillButtons("origins", [["random", "Random brains"], ...trainable.map(key => [key, key === "notax" ? "Free spikes" : nameOf(key)])]);
+    fillButtons("brains", [...ready.map(key => [key, nameOf(key)]), ["yours", "Your brain"], ...(creature.brains.saved ? [["saved", creature.savedName]] : [])]);
+    fillButtons("origins", [["random", "Random"], ...trainable.map(key => [key, key === "notax" ? "Free spikes" : nameOf(key)])]);
     $("compare").textContent = `Compare with ${nameOf(best)}`;
     $("compare").disabled = ready.length < 1;
     const price = $("train-sliders-price");
@@ -843,7 +928,7 @@
   const SAVE_EVERY = 20;    // seconds
   const MAX_EVENTS = 40;    // lines of the chronicle
   const MAX_POINTS = 2000;  // test results kept for the chart
-  const TRAINING = "Training. Your progress is saved in this browser as you go.";
+  const TRAINING = "Training. Saved in this browser as you go.";
 
   const ratePoint = ({ generation, rateMean }) => ({ x: generation, y: rateMean, spread: 0 });
   const longest = () => train.dist.reduce((a, b) => (b.y > a.y ? b : a));
@@ -863,7 +948,7 @@
   function useTrainer(trainer, startedFrom, newest, dist = [], families = null) {
     train.trainer?.dispose();
     Object.assign(train, {
-      trainer, startedFrom, newest, dist, families, top: [], events: [], look: "newest", tested: dist.at(-1)?.y || 0, waiting: false,
+      trainer, startedFrom, newest, dist, families, top: [], events: [], stages: [], byWorld: {}, keptAt: 0, look: "newest", tested: dist.at(-1)?.y || 0, waiting: false,
       rate: trainer.history.map(ratePoint), pace: [], changed: false, redraw: true,
     });
     listen(trainer);
@@ -876,6 +961,9 @@
       if (info.families) train.families = { list: info.families, count: info.familyCount };
       train.top = info.top || [];
       train.events = (info.events || []).slice(-MAX_EVENTS);
+      const place = (typeof info.world === "string" && info.world) || trainingIn(), stage = train.stages.at(-1);
+      if (stage?.name === place) stage.to = info.generation;
+      else train.stages.push({ name: place, from: info.generation, to: info.generation });
       train.pace = [...train.pace, info.ms].slice(-10);
       train.rate.push(ratePoint(info));
       train.changed = train.redraw = true;
@@ -885,12 +973,15 @@
         showBrain("yours");
         refresh();
       } else refreshTraining();
-      if (performance.now() - train.savedAt > SAVE_EVERY * 1000) autosave();
+      if (performance.now() - train.savedAt > Math.max(SAVE_EVERY * 1000, train.saving * 100)) autosave();
     };
-    trainer.onTest = ({ generation, dist: y, distSe }) => {
+    trainer.onTest = ({ generation, dist: y, distSe, byWorld }) => {
       if (trainer !== train.trainer) return;
       train.dist.push({ x: generation, y, spread: distSe });
       train.tested = y;
+      for (const { name, dist } of byWorld || [{ name: trainingIn(), dist: y }]) {
+        train.byWorld[name] = { now: dist, best: Math.max(dist, train.byWorld[name]?.best ?? dist) };
+      }
       if (train.dist.length > MAX_POINTS) train.dist = train.dist.filter((_, i) => i % 2 === 0 || i > MAX_POINTS / 2);
       train.changed = train.redraw = true;
       refreshTraining();
@@ -901,9 +992,11 @@
   function newTrainer() {
     const seed = Math.floor(Math.random() * 2 ** 31);
     useTrainer(new BodyTrainer({ body: creature.key, from: creature.brains[train.origin] || "random", seed, spikeCost: creature.price, ...train.settings }), train.origin, null);
+    applyTrainWorld();
   }
 
   function startTraining() {
+    if (!creature.restored) return;                 // the last training is still being looked for
     if (!train.trainer) newTrainer();
     if (creature.brain !== "yours" || !train.newest) train.showNext = true;
     train.savedAt = performance.now();
@@ -922,7 +1015,7 @@
 
   // Without limits this is everything; a short form keeps only the best parents and a few milestones.
   function snapshot({ parents = Infinity, milestones = Infinity, rows = Infinity } = {}) {
-    const { trainer, startedFrom, newest, dist, families, top, events } = train;
+    const { trainer, startedFrom, newest, dist, families, top, events, stages, byWorld, world, keptAt } = train;
     const training = trainer.save();
     const short = value => (typeof value === "number" ? Number(value.toPrecision(5)) : value);
     const thin = (list, most) => list.filter((_, i) => i % Math.ceil(list.length / most) === 0 || i === list.length - 1);
@@ -933,7 +1026,7 @@
     }
     if (training.fitness && training.fitness.length > parents) keepBest(training, parents);
     return JSON.stringify({
-      app: APP, version: 1, body: creature.key, startedFrom, families, top, events, price: creature.price, newest, training,
+      app: APP, version: 1, body: creature.key, startedFrom, families, top, events, stages, byWorld, world, keptAt, price: creature.price, newest, training,
       dist: thin(dist, rows).map(p => [p.x, short(p.y), short(p.spread)]),
     });
   }
@@ -943,44 +1036,153 @@
     const { fitness } = training, order = fitness.map((_, i) => i).sort((a, b) => fitness[b] - fitness[a]).slice(0, few);
     const bytes = atob(training.genomes), size = bytes.length / fitness.length;
     training.genomes = btoa(order.map(i => bytes.slice(i * size, (i + 1) * size)).join(""));
-    for (const key of ["fitness", "sigma", "families"]) if (training[key]) training[key] = order.map(i => training[key][i]);
+    for (const key of ["fitness", "sigma", "families", "dist", "upright"]) if (training[key]) training[key] = order.map(i => training[key][i]);
   }
 
-  // Browsers allow about five million characters for all creatures and Sonar together.
-  const SAVE_LIMIT = 900_000;
-  const FORMS = [{}, { milestones: 12, rows: 500 }, { parents: 60, milestones: 12, rows: 500 }, { parents: 30, milestones: 8, rows: 300 },
-    { parents: 12, milestones: 4, rows: 200 }, { parents: 6, milestones: 0, rows: 100 },
-    { parents: 3, milestones: 0, rows: 100 }];
+  /* ---------- the store: a database in this browser, because trained brains are too large for simple storage ---------- */
 
-  function autosave() {
-    if (!train.newest || !train.changed) return;
-    train.savedAt = performance.now();
+  // Two tables: "list" holds what My brains shows, "data" the full text of each save. Both change together or not at all.
+  const kept = { db: null, list: [], ready: null };
+  const DB_WAIT = 6000;     // milliseconds; a browser that does not answer must not stop the page
+
+  const inTime = promise => new Promise((resolve, reject) => {
+    const late = setTimeout(() => reject(new Error("no answer")), DB_WAIT);
+    promise.then(resolve, reject).finally(() => clearTimeout(late));
+  });
+
+  const connect = () => inTime(new Promise((resolve, reject) => {
+    const request = indexedDB.open("echospike", 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore("list", { keyPath: "id" });
+      request.result.createObjectStore("data");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = request.onblocked = () => reject(request.error);
+  }));
+
+  function openStore() {
+    kept.ready ||= (async () => {
+      try {
+        kept.db = await connect();
+        await adoptOldSaves();
+        kept.list = await ask("list", "readonly", tables => tables.list.getAll());
+        return true;
+      } catch {
+        kept.db?.close();
+        kept.db = null;
+        return false;
+      }
+    })();
+    return kept.ready;
+  }
+
+  // Runs one transaction and answers only when it is really on the disk. The explicit commit lets the browser finish
+  // it even if the page is closed meanwhile; without it, Safari can keep the database locked for the next visit.
+  async function ask(tables, how, work) {
+    kept.db ||= kept.closed ? await connect() : null;
+    if (!kept.db) throw new Error("no database");
+    return inTime(new Promise((resolve, reject) => {
+      const names = [].concat(tables), change = kept.db.transaction(names, how);
+      const request = work(Object.fromEntries(names.map(name => [name, change.objectStore(name)])));
+      change.oncomplete = () => resolve(request?.result);
+      change.onerror = change.onabort = () => reject(change.error);
+      change.commit?.();
+    }));
+  }
+
+  // A page that is left lets go of the database. It opens again if the page comes back.
+  function letGo() {
+    if (!kept.db) return;
+    kept.db.close();
+    kept.db = null;
+    kept.closed = true;
+  }
+
+  const hasList = () => Boolean(kept.db || kept.closed);
+  const readData = id => ask("data", "readonly", tables => tables.data.get(id));
+
+  async function writeEntry(entry, text) {
+    await ask(["list", "data"], "readwrite", tables => { tables.list.put(entry); if (text !== undefined) tables.data.put(text, entry.id); });
+    kept.list = [...kept.list.filter(({ id }) => id !== entry.id), entry];
+    if (!entry.auto) showKept();
+  }
+
+  // Saves from before My brains live in localStorage. Each is copied once, read back and compared. The original stays where it is.
+  async function adoptOldSaves() {
+    const known = new Set(await ask("list", "readonly", tables => tables.list.getAllKeys()));
+    for (const { key, label } of creatures) {
+      for (const source of [STORE(key), `${STORE(key)}.older`]) {
+        let text = null;
+        try { text = localStorage.getItem(source); } catch { /* storage is switched off */ }
+        if (!text) continue;
+        let hash = text.length;
+        for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) | 0;
+        const id = `old/${key}/${hash >>> 0}`;
+        if (known.has(id)) continue;
+        let about = {}, fits = true;
+        try { about = describe(JSON.parse(text)); } catch { /* kept all the same, as it is */ }
+        try { readSnapshot(text).trainer.dispose(); } catch { fits = false; }
+        const entry = { ...about, id, source, unread: !fits, creature: key, name: `${label} from ${fits ? "before" : "an older body"}`, savedAt: Date.now() };
+        await ask(["list", "data"], "readwrite", tables => { tables.list.put(entry); tables.data.put(text, id); });
+        known.add(id);
+        if (await readData(id) !== text) throw new Error("the copy differs");
+      }
+    }
+  }
+
+  // What the list shows of a save
+  const describe = ({ newest, stages, byWorld, startedFrom }) =>
+    ({ generation: newest?.generation || 0, stages: stages || [], byWorld: byWorld || {}, startedFrom: startedFrom || "random" });
+
+  // Large brains keep their best parents only; the next generation grows from them to full size.
+  const formOf = () => (creature.cfg.nHidden > 100 || train.newest.brain.nHidden > 100 ? { parents: 12, milestones: 8, rows: 1000 } : {});
+
+  // Without a database the best parents are squeezed into localStorage, about five million characters for everything.
+  const SAVE_LIMIT = 900_000;
+  const FORMS = [{ milestones: 12, rows: 500 }, { parents: 60, milestones: 12, rows: 500 }, { parents: 30, milestones: 8, rows: 300 },
+    { parents: 12, milestones: 4, rows: 200 }, { parents: 6, milestones: 0, rows: 100 }, { parents: 3, milestones: 0, rows: 100 }];
+
+  function saveSmall() {
+    if (train.unread) return say("file-note", "This browser keeps no list here, and an older save is in the way. Use Save to file.", true);
     for (const form of FORMS) {
       const text = snapshot(form);
       if (text.length > SAVE_LIMIT && form !== FORMS.at(-1)) continue;
       try {
         localStorage.setItem(STORE(creature.key), text);
         train.changed = false;
-        say("file-note", form.parents ? `Saved in this browser, shortened to the best ${form.parents} brains.` : "Saved in this browser.");
-        return;
+        return say("file-note", form.parents ? `Saved in this browser, shortened to the best ${form.parents} brains.` : "Saved in this browser.");
       } catch { /* full: try a shorter form */ }
     }
     say("file-note", "It does not fit in this browser. Use Save to file.", true);
   }
 
-  // Throws if the text is not a complete training state of this creature; nothing changes in that case.
-  function openSnapshot(text) {
+  async function autosave() {
+    if (!train.newest || !train.changed || !creature.restored) return;
+    const own = train, { key, label } = creature, started = performance.now();
+    own.savedAt = started;
+    if (!hasList()) return saveSmall();
+    const text = snapshot(formOf());
+    own.saving = performance.now() - started;
+    own.changed = false;
+    try {
+      await writeEntry({ ...describe(own), id: `auto/${key}`, auto: true, creature: key, name: label, savedAt: Date.now() }, text);
+    } catch {
+      own.changed = true;
+      if (own === train) say("train-note", "This browser could not save the training. Use Save to file in My brains.", true);
+    }
+  }
+
+  // Reads a saved text completely before anything changes. Throws a reason that fits after the name of the save.
+  function readSnapshot(text) {
     let saved = null;
     try { saved = JSON.parse(text); } catch { /* reported below */ }
     if (saved?.app !== APP) throw new Error("is not a saved Walk brain");
-    if (saved.body !== creature.key) {
-      const other = creatures.find(c => c.key === saved.body);
-      throw new Error(other ? `belongs to ${other.label}. Choose ${other.label} first` : "belongs to an unknown creature");
-    }
+    const owner = creatures.find(c => c.key === saved.body);
+    if (!owner) throw new Error("belongs to an unknown creature");
     try {
       const { newest, training, dist, families } = saved;
-      const numbers = row => row.every(Number.isFinite);
-      const probe = new BodySim(null, { body: creature.key });
+      const numbers = row => row.every(Number.isFinite), isText = value => typeof value === "string";
+      const probe = new BodySim(null, { body: owner.key });
       const check = ok => { if (!ok) throw new Error(); };
       for (const m of [newest, ...training.milestones, ...(training.best ? [training.best] : [])]) {
         probe.setBrain(m.brain);                  // throws if a weight list has the wrong length
@@ -990,58 +1192,293 @@
       check(typeof training.genomes === "string" && training.history.every(row => numbers([row.generation, row.rateMean])));
       check(dist.every(row => row.length === 3 && numbers(row)));
       check(!families || families.list.every(f => numbers([f.hue, f.share])));
-      const trainer = new BodyTrainer({ body: creature.key, from: training });
-      const origin = creature.ready.includes(saved.startedFrom) ? saved.startedFrom : "random";
-      useTrainer(trainer, origin, newest, dist.map(([x, y, spread]) => ({ x, y, spread })), families || null);
-      const text = value => typeof value === "string";
-      Object.assign(train, {
-        origin, settings: {},
-        top: (saved.top || []).filter(t => text(t.name) && numbers([t.dist, t.family?.hue])),
-        events: (saved.events || []).filter(e => text(e.text) && Number.isFinite(e.generation)),
-      });
-      if (saved.price >= 0 && saved.price <= creature.cfg.spikeCost * 4) creature.price = saved.price;
-    } catch { throw new Error("is damaged or from an older version"); }
+      const { world } = saved, known = key => key === "own" || PRESETS.some(([k]) => k === key);
+      const trainer = new BodyTrainer({ body: owner.key, from: training });
+      return {
+        owner, newest, families: families || null, trainer,
+        startedFrom: owner.ready.includes(saved.startedFrom) ? saved.startedFrom : "random",
+        dist: dist.map(([x, y, spread]) => ({ x, y, spread })),
+        price: saved.price >= 0 && saved.price <= owner.cfg.spikeCost * 4 ? saved.price : owner.price,
+        more: {
+          settings: {}, keptAt: Number(saved.keptAt) || 0,
+          top: (saved.top || []).filter(t => isText(t.name) && numbers([t.dist, t.family?.hue])),
+          events: (saved.events || []).filter(e => isText(e.text) && Number.isFinite(e.generation)),
+          stages: (saved.stages || trainer.stages || []).map(({ name, from, to }) => ({ name, from, to })).filter(s => isText(s.name) && numbers([s.from, s.to])),
+          byWorld: Object.fromEntries(Object.entries(saved.byWorld || {}).filter(([, w]) => numbers([w.now, w.best]))),
+          world: known(world?.key) ? { key: world.key, own: world.own || null, mix: (world.mix || []).filter(known) } : { key: "normal", own: null, mix: [] },
+        },
+      };
+    } catch { throw new Error("was made for an older body or is damaged, so it cannot be opened here"); }
   }
 
-  // Read a creature's saved training the first time it comes on screen. The ready-made walker stays on stage.
-  function restoreTraining() {
-    if (creature.restored) return;
-    creature.restored = true;
-    let text = null;
-    try { text = localStorage.getItem(STORE(creature.key)); } catch { /* storage is switched off */ }
-    if (!text) return;
+  // Puts a read save in the place of the current training of the creature on screen.
+  function useSnapshot({ trainer, startedFrom, newest, dist, families, price, more }) {
+    useTrainer(trainer, startedFrom, newest, dist, families);
+    Object.assign(train, more, { origin: startedFrom });
+    creature.price = price;
+    applyTrainWorld();
+  }
+
+  // Bring back a creature's training the first time it comes on screen. The ready-made walker stays on stage.
+  async function restoreTraining() {
+    if (creature.restored || creature.restoring) return;
+    const own = creature;
+    own.restoring = true;
+    say("train-note", "Looking for your last training…");
+    const ok = await openStore();
+    let text = null, name = "";
     try {
-      openSnapshot(text);
-      say("train-note", `Restored generation ${count(madeSoFar())} from your last visit. Training is paused.`);
+      if (ok) {
+        const old = kept.list.filter(e => e.creature === own.key && e.id.startsWith("old/") && !e.source?.endsWith(".older")).sort((a, b) => b.savedAt - a.savedAt)[0];
+        const entry = kept.list.find(e => e.id === `auto/${own.key}`) || old;
+        if (entry) text = await readData(entry.id);
+      } else text = localStorage.getItem(STORE(own.key));
+    } catch { /* told below */ name = "unread"; }
+    own.restoring = false;
+    if (own !== creature) return;                   // it is read again when this creature comes back
+    own.restored = true;
+    say("train-note", "");
+    try {
+      if (name) throw new Error();
+      if (text) {
+        const save = readSnapshot(text);
+        useSnapshot(save);
+        say("train-note", `Restored generation ${count(madeSoFar())} from your last visit. Training is paused.`);
+      }
     } catch {
-      try { localStorage.setItem(`${STORE(creature.key)}.older`, text); } catch { /* full: the original stays until the next save */ }
-      say("train-note", "Your last training does not fit this version, so this is a fresh start. A copy of it is kept.", true);
+      train.unread = true;
+      say("train-note", ok ? "Your last training was made for an older body. It is kept in My brains." : "Your last training could not be opened. It was left untouched.", true);
+      if (ok && text) await putAside(own, text);
+    }
+    fillCreature();
+    showKept();
+    refresh();
+  }
+
+  // An automatic save that this version cannot open moves to the list before a new one takes its place.
+  async function putAside({ key, label }, text) {
+    if (!kept.list.some(e => e.id === `auto/${key}`)) return;       // an old save is in the list already
+    let about = {};
+    try { about = describe(JSON.parse(text)); } catch { /* kept as it is */ }
+    try { await writeEntry({ ...about, id: newId(), creature: key, unread: true, name: `${label} from an older body`, savedAt: Date.now() }, text); }
+    catch { creature.restored = false; }            // no copy, so nothing may overwrite it
+  }
+
+  /* ---------- My brains ---------- */
+
+  const newId = () => `kept/${Date.now()}/${Math.random().toString(36).slice(2, 8)}`;
+  const usualName = () => {
+    const last = train.stages.at(-1)?.name;
+    return `${creature.label}${last ? `, ${last}` : ""}, generation ${count(madeSoFar())}`;
+  };
+
+  // Puts the current training into the list. Answers whether it is safe there.
+  async function keepBrain(name = usualName()) {
+    if (!train.newest) return true;
+    if (!hasList()) { say("file-note", "This browser does not allow a list of brains here. Use Save to file.", true); return false; }
+    const own = train, generation = madeSoFar(), before = own.keptAt;
+    own.keptAt = generation;
+    const text = snapshot(formOf());
+    try {
+      await writeEntry({ ...describe(own), id: newId(), creature: creature.key, name, savedAt: Date.now() }, text);
+      say("file-note", `Saved “${name}”.`);
+      own.changed = true;
+      return true;
+    } catch {
+      own.keptAt = before;
+      say("file-note", "This browser could not save it. Use Save to file.", true);
+      return false;
     }
   }
 
-  function saveFile() {
+  // Before another brain takes its place, a training that is not in the list yet goes there by itself.
+  const keepIfNew = async () => !train.newest || train.keptAt === madeSoFar() || keepBrain();
+
+  async function showSaved(entry, how) {
+    try {
+      const save = readSnapshot(await readData(entry.id));
+      if (save.owner !== creature) {
+        showCreature(save.owner.key);
+        while (creature.restoring) await new Promise(next => setTimeout(next, 30));
+        if (save.owner !== creature) return;
+      }
+      if (how === "watch") {
+        creature.brains.saved = { ...save.newest.brain, generation: save.newest.generation };
+        creature.savedName = entry.name;
+        delete creature.records.saved;
+        save.trainer.dispose();
+        fillCreature();
+        state.compare = false;
+        showBrain("saved");
+      } else {
+        train.trainer?.pause();
+        if (!await keepIfNew()) return;
+        useSnapshot(save);
+        train.keptAt = madeSoFar();
+        train.changed = true;
+        autosave();
+        say("train-note", `“${entry.name}” is ready. Choose where to train it next.`);
+        state.tab = "train";
+        delete creature.records.yours;
+        state.compare = false;
+        showBrain("yours");
+      }
+      refresh();
+    } catch (error) { say("file-note", `“${entry.name}” ${error.message || "could not be read"}. It is still in the list.`, true); }
+  }
+
+  async function copyEntry(entry) {
+    await writeEntry({ ...entry, id: newId(), name: `${entry.name} copy`, savedAt: Date.now() }, await readData(entry.id));
+  }
+
+  async function dropEntry(entry) {
+    await ask(["list", "data"], "readwrite", tables => { tables.list.delete(entry.id); tables.data.delete(entry.id); });
+    // The original of an old save goes with it, or it would come back.
+    if (entry.id.startsWith("old/")) localStorage.removeItem(entry.source || STORE(entry.creature));
+    kept.list = kept.list.filter(e => e !== entry);
+    showKept();
+  }
+
+  function saveFile(text, { creature: key, name }) {
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([snapshot()], { type: "application/json" }));
-    link.download = `echospike-${creature.key}-generation-${madeSoFar()}.json`;
+    link.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    link.download = `echospike-${key}-${name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "")}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-    say("file-note", `Saved generation ${count(madeSoFar())} to a file.`);
+    say("file-note", `Saved “${name}” to a file.`);
   }
 
+  // A file joins the list; the current training goes on.
   async function loadFile(file) {
     try {
-      openSnapshot(await file.text());
-    } catch (error) {
-      say("file-note", `${file.name} ${error.message}. Nothing was changed.`, true);
-      return;
-    }
-    say("train-note", `Loaded generation ${count(madeSoFar())}. Training is paused.`);
-    say("file-note", "");
+      const text = await file.text(), save = readSnapshot(text);
+      const name = file.name.replace(/\.json$/i, "").replace(/^echospike-/, "");
+      save.trainer.dispose();
+      if (hasList()) {
+        await writeEntry({ ...describe(JSON.parse(text)), id: newId(), creature: save.owner.key, name, savedAt: Date.now() }, text);
+        say("file-note", `Added “${name}”. Press Train on to go on with it.`);
+      } else if (save.owner !== creature) throw new Error(`belongs to ${save.owner.label}. Choose ${save.owner.label} first`);
+      else {
+        useSnapshot(readSnapshot(text));
+        say("file-note", `Loaded generation ${count(madeSoFar())}.`);
+        showBrain("yours");
+        refresh();
+      }
+    } catch (error) { say("file-note", `${file.name} ${error.message}. Nothing was changed.`, true); }
+  }
+
+  const stageText = stages => stages.map(({ name, from, to }) => `${name} ${from === to ? from : `${count(from)}–${count(to)}`}`).join(", then ");
+
+  function showKept() {
+    const make = (tag, text = "", className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
+    const link = (text, act) => {
+      const button = make("button", text, "link");
+      button.type = "button";
+      button.addEventListener("click", () => Promise.resolve(act(button)).catch(() => say("file-note", "This browser could not do that. Nothing was lost.", true)));
+      return button;
+    };
+    const entries = kept.list.filter(e => !e.auto).sort((a, b) => b.savedAt - a.savedAt);
+    $("kept").replaceChildren(...entries.map(entry => {
+      const row = make("li"), title = make("div", "", "title"), does = make("div", "", "does"), owner = creatures.find(c => c.key === entry.creature);
+      const { generation = 0, stages = [], byWorld = {} } = entry, name = make("span", entry.name);
+      title.append(name, make("small", `${owner?.label || entry.creature}, ${new Date(entry.savedAt).toLocaleDateString("en", { day: "numeric", month: "short" })}`));
+      const story = make("p", `${count(generation)} generation${generation === 1 ? "" : "s"}${stages.length ? `: ${stageText(stages)}` : ""}${entry.unread ? ". It does not fit today's body, so it can only be kept." : ""}`);
+      const metres = make("p", "", "metres-in");
+      for (const [world, { now }] of Object.entries(byWorld)) {
+        const cell = make("span", `${world} `);
+        cell.append(make("b", `${now.toFixed(1)} m`));
+        metres.append(cell);
+      }
+      let armed = 0;
+      does.append(
+        // A brain of an older body can only be kept, as a file or here.
+        ...(entry.unread ? [] : [link("Watch", () => showSaved(entry, "watch")), link("Train on", () => showSaved(entry, "train")), link("Copy", () => copyEntry(entry))]),
+        link("Rename", () => {
+          const input = make("input");
+          Object.assign(input, { type: "text", value: entry.name, maxLength: 60, ariaLabel: "New name" });
+          const done = keep => {
+            if (!input.isConnected) return;
+            const text = input.value.trim();
+            if (keep && text && text !== entry.name) writeEntry({ ...entry, name: text }).catch(showKept);
+            else showKept();
+          };
+          input.addEventListener("keydown", event => { if (event.key === "Enter") done(true); else if (event.key === "Escape") done(false); });
+          input.addEventListener("blur", () => done(true));
+          name.replaceWith(input);
+          input.select();
+        }),
+        link("Delete", button => {
+          if (armed) { clearTimeout(armed); return dropEntry(entry); }
+          button.textContent = "Delete for good?";
+          button.classList.add("armed");
+          armed = setTimeout(() => { armed = 0; button.textContent = "Delete"; button.classList.remove("armed"); }, 5000);
+          return null;
+        }),
+        link("Save to file", async () => saveFile(await readData(entry.id), entry)));
+      row.append(title, story);
+      if (metres.childNodes.length) row.append(metres);
+      row.append(does);
+      return row;
+    }));
+    if (!entries.length) $("kept").append(make("li", !hasList() && creature.restored ? "This browser does not allow a list of brains here. Use Save to file." : "Nothing saved yet. Save a brain as often as you like, then train any of them on in another world.", "hint"));
+  }
+
+  /* ---------- the world it trains in ---------- */
+
+  // The names of the settings differ a little between a body on stage and a training
+  function trainingWorld(key) {
+    const { tilt, load, ...rest } = key === "own" ? train.world.own || state.world : presetWorld(PRESETS.find(([k]) => k === key)[2]);
+    return { ...rest, ...(load === undefined ? {} : { cargo: load }), floorTilt: tilt * Math.PI / 180, name: worldName(key) };
+  }
+
+  function applyTrainWorld() {
+    const { trainer, world } = train;
+    if (!trainer || !canTrainIn) return;
+    const mixed = world.mix.length > 1;
+    trainer.worlds = mixed ? world.mix.map(key => ({ name: worldName(key), share: 1 / world.mix.length, world: trainingWorld(key) })) : null;
+    trainer.world = trainingWorld(world.mix[0] || world.key);
+  }
+
+  // One world replaces the last one. While Mix is on, a press adds a world or takes it out.
+  function trainIn(key) {
+    const { world } = train;
+    if (key === "own") world.own = { ...state.world };
+    if (world.mix.length) {
+      const rest = world.mix.filter(k => k !== key);
+      if (rest.length === world.mix.length) world.mix = [...world.mix, key];
+      else if (rest.length) world.mix = rest;
+    } else world.key = key;
+    applyTrainWorld();
     train.changed = true;
-    autosave();
-    creature.brain = "yours";
-    buildLanes();
-    refresh();
+  }
+
+  function toggleMix() {
+    const { world, byWorld } = train;
+    if (world.mix.length) { world.key = world.mix.at(-1); world.mix = []; }
+    else {
+      const seen = [...PRESETS.map(([key]) => key), "own"].filter(key => worldName(key) in byWorld);
+      world.mix = [...new Set([...seen, world.key])];   // what it has learned so far stays in
+    }
+    applyTrainWorld();
+    train.changed = true;
+  }
+
+  const trainingIn = () => (train.world.mix.length ? (train.world.mix.length > 1 ? "Mix" : worldName(train.world.mix[0])) : worldName(train.world.key));
+
+  function refreshTrainWorld() {
+    $("train-in-box").hidden = !canTrainIn;
+    const { mix, key, own } = train.world, active = mix.length ? mix : [key];
+    press("train-in", value => active.includes(value));
+    $("mix").setAttribute("aria-pressed", mix.length > 0);
+    $("train-in-hint").textContent = mix.length === 1 ? "Press more worlds to mix them." : mix.length ? "It meets all of these in turn, to keep its old skills."
+      : key === "own" ? "It is set with the sliders of the World tab." : train.newest ? "Change it any time, the brains stay. The stage keeps its own world." : "";
+    const names = Object.keys(train.byWorld), table = $("worlds"), cell = (tag, text, className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
+    const row = (first, texts, className = "") => { const tr = cell("tr", "", className); tr.append(cell("th", first), ...texts); return tr; };
+    table.replaceChildren(...(names.length ? [
+      row("Tested in", names.map(name => cell("th", name, active.some(k => worldName(k) === name) ? "now" : ""))),
+      row("Metres now", names.map(name => cell("td", train.byWorld[name].now.toFixed(1)))),
+      row("Best so far", names.map(name => cell("td", train.byWorld[name].best.toFixed(1))), "less"),
+    ] : []));
   }
 
   function lookAt(look) {
@@ -1059,7 +1496,7 @@
     const running = Boolean(trainer?.running), generation = madeSoFar();
     for (const name of TABS) {
       const on = state.tab === name;
-      $(name).hidden = !on;
+      panel(name).hidden = !on;
       $(`tab-${name}`).setAttribute("aria-selected", on);
       $(`tab-${name}`).tabIndex = on ? 0 : -1;
     }
@@ -1073,16 +1510,19 @@
     if (trainer) trainer.spikeCost = creature.price;
     press("origins", value => value === train.origin);
     $("origin-hint").textContent = creature.key === "human" && train.origin === "random" ? "From zero, a human rarely learns to walk here. The dog and the raptor do." : "";
-    $("start-over").disabled = $("save-file").disabled = !generation;
+    $("start-over").disabled = $("keep").disabled = $("save-file").disabled = $("keep-now").disabled = !generation;
+    $("train-toggle").disabled = !creature.restored;
+    if (document.activeElement !== $("keep-name")) $("keep-name").placeholder = generation ? usualName() : "Train a brain first";
+    refreshTrainWorld();
     $("dist-now").textContent = dist.length ? `${dist.at(-1).y.toFixed(1)} m` : "";
     $("dist-best").textContent = dist.length ? `longest ${longest().y.toFixed(1)} m` : "";
     const hertz = rate.length ? rate.at(-1).y.toFixed(0) : "";
     $("rate-now").innerHTML = hertz ? `${hertz} <small>/s</small>` : "–";
     $("rate-last").textContent = hertz ? `${hertz} per second` : "";
     showTraining.forEach(show => show());
-    if (!trainer && !$("train-note").textContent) say("train-note", "Evolve your own walker in this page, for as long as you like.");
+    if (!trainer && !$("train-note").textContent) say("train-note", "Evolve your own walker, for as long as you like.");
     if (generation && !running && train.origin !== train.startedFrom) {
-      say("train-note", `Press Start over to begin again from “${train.origin === "random" ? "Random brains" : nameOf(train.origin)}”.`);
+      say("train-note", `Press Start over to begin again from “${train.origin === "random" ? "Random" : nameOf(train.origin)}”.`);
     }
     const bar = $("family-bar"), list = families?.list || [];
     while (bar.children.length > list.length) bar.lastChild.remove();
@@ -1152,8 +1592,9 @@
     train.redraw = false;
     const { dist, rate, look } = train, best = dist.length ? longest() : null;
     const shared = { last: madeSoFar(), marker: typeof look === "object" ? look.generation : 0, labels: true };
+    const bands = train.stages.length > 1 || (train.stages[0] && train.stages[0].name !== "Normal") ? train.stages : [];
     if (state.tab === "train") {
-      drawChart($(chart), dist, { ...shared, colour: colours.food, floor: 2, parts: 4,
+      drawChart($(chart), dist, { ...shared, colour: colours.food, floor: 2, parts: 4, bands,
         best: best && { x: best.x, y: Math.max(best.y, 0) }, empty: "The first point appears after generation 1." });
     } else drawChart($(chart), rate, { ...shared, colour: colours.hidden, floor: 20, parts: 2 });
     const describe = (name, points, unit) => (points.length
@@ -1172,10 +1613,14 @@
     document.getElementById("body-lane").content.querySelector(".lying").textContent = "Down. Tap Get up.";
   }
   fillButtons("presets", PRESETS);
+  fillButtons("train-in", [...PRESETS.map(([key, name]) => [key, name]), ["own", OWN]]);
   const showSliders = [
     slider("strength", () => state.strength, value => { state.strength = value; }, () => 0.4),
     ...WORLD.map(setting => addSlider("world-sliders", setting, () => state.world[setting.key],
-      value => { state.world[setting.key] = value; }, () => setting.value)),
+      value => {
+        state.world[setting.key] = value;
+        if (train.world.key === "own" || train.world.mix.includes("own")) { train.world.own = { ...state.world }; applyTrainWorld(); }
+      }, () => setting.value)),
   ];
   // Until a run exists, the settings of a fresh one from the chosen start are shown.
   const fresh = new Map();
@@ -1212,6 +1657,21 @@
     state.herd = !(state.herd && creature.brain === "yours" && !state.compare);
     if (state.herd) { state.compare = false; train.look = "newest"; }
     showBrain("yours");
+    refresh();
+  });
+  choose("train-in", trainIn);
+  $("mix").addEventListener("click", () => { toggleMix(); refresh(); });
+  choose("tools", tool => { state.tool = state.tool === tool ? null : tool; });
+  $("clear").addEventListener("click", () => {
+    state.placed = [];
+    if ("clutter" in state.world) state.world.clutter = 0;
+    lanes.forEach(lane => { lane.applyWorld(); lane.act("clear"); });
+    refresh();
+  });
+  $("keep").addEventListener("click", async () => { if (await keepBrain()) say("train-note", `Saved as “${usualName()}” in My brains.`); refresh(); });
+  $("keep-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (await keepBrain($("keep-name").value.trim() || undefined)) $("keep-name").value = "";
     refresh();
   });
   choose("support", value => { state.support = value === "on"; });
@@ -1259,21 +1719,25 @@
     else startTraining();
     refresh();
   });
-  onSecondClick($("start-over"), madeSoFar, () => {
+  // With a list, the old training goes there first. Without one, a second click is needed.
+  onSecondClick($("start-over"), () => (hasList() ? 0 : madeSoFar()), async () => {
+    train.trainer?.pause();
+    if (hasList() && !await keepIfNew()) return;
+    const { world } = train;
     newTrainer();
-    try { localStorage.removeItem(STORE(creature.key)); } catch { /* nothing was stored */ }
     say("file-note", "");
+    train.world = world;
     delete creature.records.yours;
     if (creature.brain === "yours") showBrain(creature.first);   // the old brain is gone until the first new generation is done
     startTraining();
     refresh();
   });
-  $("save-file").addEventListener("click", saveFile);
-  onSecondClick($("load-file"), madeSoFar, () => $("file").click());
+  $("save-file").addEventListener("click", () => saveFile(snapshot(formOf()), { creature: creature.key, name: $("keep-name").value.trim() || usualName() }));
+  onSecondClick($("load-file"), () => (hasList() ? 0 : madeSoFar()), () => $("file").click());
   $("file").addEventListener("change", event => {
     const [file] = event.target.files;
     event.target.value = "";
-    if (file) loadFile(file);
+    if (file) loadFile(file).then(refresh);
   });
   $("look").addEventListener("input", event => {
     const step = Number(event.target.value), { milestones } = train.trainer;
@@ -1291,7 +1755,7 @@
     });
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) autosave(); });
-  addEventListener("pagehide", autosave);
+  addEventListener("pagehide", () => { autosave(); letGo(); });
 
   /* ---------------------------------------------------------------- the mode */
 
@@ -1312,9 +1776,9 @@
     enter() {
       if (!started) {                               // nothing is built before the mode is first opened
         started = true;
-        restoreTraining();
         fillCreature();
         buildLanes();
+        restoreTraining();
       }
       resumeTraining();
       refresh();

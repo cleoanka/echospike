@@ -943,7 +943,7 @@
     if (event.detail > 0) event.target.closest?.("button, .modes a")?.blur();
   });
   document.addEventListener("keydown", event => {
-    if (event.code !== "Space" || event.repeat || event.target.closest?.("button, a")) return;
+    if (event.code !== "Space" || event.repeat || event.target.closest?.("button, a, input[type=text]")) return;
     event.preventDefault();
     modes[mode].togglePause();
   });
@@ -1326,7 +1326,7 @@
     });
   }
 
-  function drawChart(canvas, points, { colour, floor, labels, parts, empty, best, last, marker }) {
+  function drawChart(canvas, points, { colour, floor, labels, parts, empty, best, last, marker, bands = [] }) {
     const g = canvas.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = canvas.width / dpr, h = canvas.height / dpr;
     const left = 30, right = w - 6, top = 8, bottom = h - (labels ? 20 : 8);
@@ -1338,6 +1338,16 @@
     const X = x => lerp(left, right, x / lastX), Y = y => lerp(bottom, top, y / maxY);
 
     g.font = `500 12px ${FONT}`;
+    bands.forEach(({ name, from, to }, i) => {     // the worlds it trained in, one after the other
+      const x0 = X(Math.max(from - 1, 0)), x1 = X(Math.min(to, lastX));
+      g.fillStyle = i % 2 ? "#161e2a" : "#111823";
+      g.fillRect(x0, top - 6, x1 - x0, bottom - top + 6);
+      if (g.measureText(name).width + 10 > x1 - x0) return;
+      g.fillStyle = MUTED;
+      g.textAlign = "left";
+      g.textBaseline = "top";
+      g.fillText(name, x0 + 5, top - 3);
+    });
     g.lineWidth = 1;
     g.strokeStyle = "#1f2836";
     g.fillStyle = MUTED;

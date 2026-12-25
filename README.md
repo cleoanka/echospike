@@ -75,6 +75,12 @@ The brain learned with a free tail, so part of the difference may come from a st
 
 <img src="assets/live_raptor.png" width="100%" alt="A kick from the side at 150%: a wide side step while the tail whips across, then it walks on">
 
+**Train in one world, then in the next.** Choose where training happens (ice, moon, storm, rough ground, obstacles, or your own settings) and change it whenever you like: the brains carry on from what they know. A table shows the metres in every world so far, so you can see what was gained and what was forgotten. *Mix* trains in several worlds at once. *My brains* keeps as many named versions as you want, in your browser or as files, and any of them can be trained further.
+
+**Obstacles and loads are physical.** Logs, steps, stones and crates that can be pushed meet the whole body. The creatures cannot see them, only feel them, and the brains shown here were not trained with them, so they stumble. A pack of up to 20 kg sits on the back with its real mass. At 1.2 m/s for 12 s, dog and raptor never fell with 20 kg (12 runs each); the human never fell with up to 15 kg and fell in 9 of 12 runs with 20 kg.
+
+<img src="assets/live_obstacles.png" width="100%" alt="The human trips over a log on a path with a step and a stone">
+
 The evolved dog compares like this:
 
 | 32 unseen lives of 15 s | Median distance | Falls |
