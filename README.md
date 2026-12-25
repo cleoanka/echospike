@@ -30,6 +30,22 @@ Drop food, obstacles and hazards in the agent's way, scramble its hearing or mak
 
 The coloured families, which show whose descendants are taking over, are inspired by [evrim](https://github.com/SelmanBoray/evrim).
 
+### Walk: the same idea with a body
+
+<img src="assets/live_walk.png" width="100%" alt="An evolved four-legged creature walking past the 39 metre mark in the live page">
+
+Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm whose frequency evolves; its motor spikes drive the joints. No gait is scripted, and spikes and muscle effort are paid for in the fitness, which rewards distance. Kick the creature, tilt the floor, change gravity, or evolve your own.
+
+| 32 unseen lives of 15 s | Median distance | Falls |
+|---|---:|---:|
+| Dog, 40 generations | 25.9 m | 10 |
+| Dog, senses cut | 3.3 m | 14 |
+| Dog, one strong kick (80%) | 7.4 m | 27 |
+| Raptor, 110 generations, with side support | 37.3 m | 4 |
+| Raptor, side support removed | 2.2 m | 32 |
+
+This part is young. The dog still falls in about a third of its lives, and the two-legged raptor needs a sideways support that the page shows and lets you switch off.
+
 ## Why metabolic SNNs?
 
 Spikes are expensive in real brains. In most simulated ones they are free, so nothing stops a network from firing constantly.
@@ -102,7 +118,7 @@ Five independent evolutions with the same settings. Food is the champion's avera
 | 3 | 30.5 → 14.3 | 30.6 → 30.0 | 1.3 | **15.5** | 10.2 | 0.4 |
 | 4 | 31.1 → 13.8 | 31.1 → 38.5 | 1.5 | **13.6** | 9.3 | 0.4 |
 
-The population becomes quieter under the tax in all five runs. Echo timing matters in four; in seed 1 the effect is within noise.
+The population becomes quieter under the tax in all five runs. Echo timing matters in four; in seed 1 the effect is within noise. Runs vary a lot: across 40 further seeds stopped at generation 20, the taxed population averaged 9.7 ± 0.7 Hz, so these five sit at the high end of the firing rates evolution finds. Training in the live page matches that sample (9.8 ± 0.8 Hz over 40 runs).
 
 ### What this does not show
 
@@ -132,8 +148,8 @@ src/snn.py         LIF population, batched over genomes and arenas
 src/env.py         arena, sonar, energy, rollout; every constant is in Config
 src/evolve.py      genetic algorithm
 src/visualize.py   GIF and figures
-docs/              live page: open index.html
-tools/             exports the evolved brains to the live page
+docs/              live page: open index.html (Sonar and Walk)
+tools/             export the sonar brains, evolve the walking ones
 runs/              histories, champion brains, traces and summary.json from the run above
 ```
 
