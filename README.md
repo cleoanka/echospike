@@ -38,20 +38,32 @@ Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Ti
 
 **The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (4 m/s), steer it, and kick it.
 
-| Human, 48 to 104 unseen runs each | Still up 5 s after the kick |
-|---|---:|
-| Walking 1.2 m/s, 80% kick | 100% |
-| Walking 1.2 m/s, 100% kick (1.2 m/s of sudden speed) | 99% |
-| Running 2.5 m/s, 80% kick | 100% |
-| Running 3 m/s, 100% kick | 100% |
+One brain is trained for everything the page can do to it: grip, slopes, bumps, loads, wind, gravity, weak muscles, late nerves, kicks, logs, steps and stones, mixed at random. `node tools/test_human.js docs/human-brain.js` measures it in 53 single cases and 12 random mixtures, 16 runs of 12 s each. Next to it the earlier brain, trained on plain ground only (same seeds):
 
-With its senses cut it falls at once. Tipped over by hand it is weaker: at a lean of 15 degrees and still turning, it saves about half of the tries.
+| Human | No fall, earlier brain | No fall, this brain |
+|---|---:|---:|
+| Mean of all worlds and mixtures | 61% | 76% |
+| Plain ground, slopes of 5 and 10 degrees, bumps, wind | 94 to 100% | 100% |
+| Plain ground, two 80% kicks (96 runs) | 99% | 100% |
+| Plain ground, two 100% kicks (96 runs) | 97% | 95% |
+| Ice, walking | 63% | 94% |
+| Ice, 3 m/s | 19% | 31% |
+| Standing with 20 kg | 0% | 100% |
+| Walking with 20 kg | 13% | 100% |
+| Half the muscle strength | 31% | 100% |
+| Moon | 0% | 94% |
+| Obstacles at a half / at full | 31% / 19% | 94% / 44% |
+| Hardly any grip (0.1) | 0% | 0% |
+| Nerves 0.1 s late | 0% | 6% |
+| Gravity 25 m/s² | 0% | 0% |
+
+After a fall it stood again within 6 s in 67% of the cases, against 29%. The price is speed: it covers 85 to 93% of the ordered distance on plain ground, against 91 to 97%.
 
 <img src="assets/live_run.png" width="100%" alt="Eight moments of the human running at 3.5 m/s, with both feet off the ground in between">
 
 <img src="assets/live_kick.png" width="100%" alt="A sideways kick while walking: the arms fly out, the legs cross, and a wide step catches the fall">
 
-**It gets up again.** When a kick does bring it down, it goes limp for a moment and then gets up by itself, or waits for you to press *Get up*. A second spiking brain does this, with muscles and ground contact only. In 104 unseen falls it stood again within 6 s in 99% (median 2.8 s), and in 94% it then walked on for 5 s without falling again. An upward help force was used early in its training and faded to zero.
+**It gets up again.** When a kick does bring it down, it goes limp for a moment and then gets up by itself, or waits for you to press *Get up*. A second spiking brain does this, with muscles and ground contact only. On plain ground, in 208 unseen falls it stood again within 6 s in 99%, and in 98% it then walked on for 5 s without falling again. On the Moon and under heavy gravity it mostly fails. An upward help force was used early in its training and faded to zero.
 
 <img src="assets/live_getup.png" width="100%" alt="From lying on the ground to standing in about three seconds: roll over, prop on an arm, lunge, stand">
 
@@ -81,7 +93,7 @@ After a fall it gets up with a second spiking brain, using its tail as a third l
 
 **Train in one world, then in the next.** Choose where training happens (ice, moon, storm, rough ground, obstacles, or your own settings) and change it whenever you like: the brains carry on from what they know. A table shows the metres in every world so far, so you can see what was gained and what was forgotten. *Mix* trains in several worlds at once. In three runs with the dog, training on ice alone cut its walk on normal ground from 24 to 20 m on average; mixing both brought it back to 24 m, and 15 more generations on ice only to 22 m. *My brains* keeps as many named versions as you want, in your browser or as files, and any of them can be trained further.
 
-**Obstacles and loads are physical.** Logs, steps, stones and crates that can be pushed meet the whole body. The creatures cannot see them, only feel them, and the brains shown here were not trained with them: with the obstacle slider at half, the human fell in 12 of 16 runs of 12 s, the dog in 4 and the raptor in 3. A pack of up to 20 kg sits on the back with its real mass. In 48 runs of 20 s per weight, walking at 1.2 m/s, dog and raptor never fell; the human carried up to 15 kg without a fall and fell in 36 of 48 runs with 20 kg. Standing still is harder for it: it held 4 kg, but fell over in 11 of 12 runs with 8 kg.
+**Obstacles and loads are physical.** Logs, steps, stones and crates that can be pushed meet the whole body. The creatures cannot see them, only feel them. The human was trained with logs, steps and stones, the dog and the raptor were not: with the obstacle slider at half, the dog fell in 4 of 16 runs of 12 s and the raptor in 3. A pack of up to 20 kg sits on the back with its real mass; all three stand and walk with it.
 
 <img src="assets/live_obstacles.png" width="100%" alt="The human trips over a log on a path with a step and a stone">
 
