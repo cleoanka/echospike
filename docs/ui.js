@@ -847,7 +847,7 @@
 
   /* ---------------------------------------------------------------- controls */
 
-  const controls = document.querySelector(".controls");
+  const controls = document.querySelector("#app .controls");
 
   // Comparing always puts the chosen brain next to generation 70.
   function shownBrains() {
@@ -863,7 +863,7 @@
   }
 
   function buildLanes() {
-    document.body.classList.toggle("comparing", state.compare);
+    $("app").classList.toggle("comparing", state.compare);
     lanes = shownBrains().map(brain => new Lane(brain));
     $("lanes").replaceChildren(...lanes.map(lane => lane.root));
     // One creature: readouts beside the arena, controls below. Two: readouts below, controls beside.
@@ -940,12 +940,12 @@
 
   // A mouse click should not leave focus on a button, or Space would press it again instead of pausing.
   document.addEventListener("click", event => {
-    if (event.detail > 0) event.target.closest?.("button")?.blur();
+    if (event.detail > 0) event.target.closest?.("button, .modes a")?.blur();
   });
   document.addEventListener("keydown", event => {
     if (event.code !== "Space" || event.repeat || event.target.closest?.("button, a")) return;
     event.preventDefault();
-    togglePause();
+    modes[mode].togglePause();
   });
 
   /* ---------------------------------------------------------------- the end of a life */
@@ -1148,7 +1148,7 @@
     try {
       openSnapshot(await file.text());
     } catch {
-      say("file-note", `${file.name} is not a saved echospike brain. Nothing was changed.`, true);
+      say("file-note", `${file.name} is not a saved Sonar brain. Nothing was changed.`, true);
       return;
     }
     say("train-note", `Loaded generation ${count(train.newest.generation)}. Training is paused.`);
@@ -1164,7 +1164,7 @@
   const ORIGINS = { random: "random brains", final: "Generation 70", notax: "the free-spike brain" };
 
   // Runs the action at once, or after a second click if it would throw work away.
-  function onSecondClick(button, action) {
+  function onSecondClick(button, generations, action) {
     const label = button.textContent;
     let timer = 0;
     const disarm = () => {
@@ -1174,8 +1174,8 @@
       button.classList.remove("armed");
     };
     button.addEventListener("click", () => {
-      if (!train.newest || timer) { disarm(); action(); return; }
-      button.textContent = `Discard ${count(train.newest.generation)} generations?`;
+      if (!generations() || timer) { disarm(); action(); return; }
+      button.textContent = `Discard ${count(generations())} generations?`;
       button.classList.add("armed");
       timer = setTimeout(disarm, 5000);
     });
@@ -1190,7 +1190,8 @@
     train.origin = origin;
     if (train.trainer && !train.newest && !train.trainer.running) { train.trainer.dispose(); train.trainer = null; }
   });
-  onSecondClick($("start-over"), () => {
+  const madeSoFar = () => train.newest?.generation || 0;
+  onSecondClick($("start-over"), madeSoFar, () => {
     newTrainer();
     try { localStorage.removeItem(STORE); } catch { /* nothing was stored */ }
     say("file-note", "");
@@ -1200,13 +1201,13 @@
     refresh();
   });
   $("save-file").addEventListener("click", saveFile);
-  onSecondClick($("load-file"), () => $("file").click());
+  onSecondClick($("load-file"), madeSoFar, () => $("file").click());
   $("file").addEventListener("change", event => {
     const [file] = event.target.files;
     event.target.value = "";
     if (file) loadFile(file);
   });
-  for (const tab of document.querySelectorAll("[role=tab]")) {
+  for (const tab of document.querySelectorAll("#app [role=tab]")) {
     tab.addEventListener("click", () => { state.tab = tab.dataset.value; refresh(); });
     tab.addEventListener("keydown", event => {
       if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
@@ -1257,6 +1258,7 @@
     $("start-over").disabled = !generation;
     $("save-file").disabled = !generation;
     $("food-now").textContent = food.length ? food.at(-1).y.toFixed(1) : "";
+    $("food-best").textContent = trainer?.best ? `best ${trainer.best.food.toFixed(1)}` : "";
     $("rate-now").textContent = rate.length ? `${rate.at(-1).y.toFixed(0)} Hz` : "";
     if (!trainer && !$("train-note").textContent) say("train-note", "Evolve your own brain in this page, for as long as you like.");
     if (generation && !running && train.origin !== train.startedFrom) {
@@ -1307,7 +1309,7 @@
 
   function niceStep(range, parts) {
     const rough = range / parts, unit = 10 ** Math.floor(Math.log10(rough));
-    return unit * [1, 2, 5, 10].find(m => m * unit >= rough);
+    return unit * (parts === 1 ? [1, 1.5, 2, 3, 4, 5, 6, 8, 10] : [1, 2, 5, 10]).find(m => m * unit >= rough);
   }
 
   // Average neighbouring points until each covers at least two pixels, so long runs stay legible.
@@ -1324,13 +1326,13 @@
     });
   }
 
-  function drawChart(canvas, points, { colour, floor, labels, parts, empty, best }) {
+  function drawChart(canvas, points, { colour, floor, labels, parts, empty, best, last, marker }) {
     const g = canvas.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2);
     const w = canvas.width / dpr, h = canvas.height / dpr;
     const left = 30, right = w - 6, top = 8, bottom = h - (labels ? 20 : 8);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    const lastX = Math.max(10, train.newest?.generation || 0);
+    const lastX = Math.max(10, last);
     const highest = points.reduce((m, p) => Math.max(m, p.y + p.spread), floor);
     const stepY = niceStep(highest, bottom - top < 45 ? 1 : parts), maxY = Math.ceil(highest / stepY) * stepY;
     const X = x => lerp(left, right, x / lastX), Y = y => lerp(bottom, top, y / maxY);
@@ -1380,12 +1382,12 @@
     g.beginPath();
     trace();
     g.stroke();
-    if (typeof train.look === "object") {
+    if (marker) {
       g.strokeStyle = "#e6edf3";
       g.lineWidth = 1;
-      line(g, X(train.look.generation), top, X(train.look.generation), bottom);
+      line(g, X(marker), top, X(marker), bottom);
     }
-    if (best) disc(g, X(best.generation), Y(best.food), 4.5, "#0d1117", "#e6edf3", 1.5);
+    if (best) disc(g, X(best.x), Y(best.y), 4.5, "#0d1117", "#e6edf3", 1.5);
     const end = shown.at(-1);
     disc(g, X(end.x), Y(end.y), 3.5, colour, "#0d1117", 2);
   }
@@ -1395,8 +1397,10 @@
     const resized = [fitCanvas($("food-chart")), fitCanvas($("rate-chart"))].some(Boolean);
     if (!resized && !train.redraw) return;
     train.redraw = false;
-    drawChart($("food-chart"), train.food, { colour: FOOD, floor: 4, parts: 4, best: train.trainer?.best, empty: "The first point appears after generation 1." });
-    drawChart($("rate-chart"), train.rate, { colour: HIDDEN, floor: 20, parts: 2, labels: true });
+    const best = train.trainer?.best, last = train.newest?.generation || 0;
+    const marker = typeof train.look === "object" ? train.look.generation : 0;
+    drawChart($("food-chart"), train.food, { colour: FOOD, floor: 4, parts: 4, last, marker, best: best && { x: best.generation, y: best.food }, empty: "The first point appears after generation 1." });
+    drawChart($("rate-chart"), train.rate, { colour: HIDDEN, floor: 20, parts: 2, last, marker, labels: true });
     const { food, rate } = train;
     $("food-chart").setAttribute("aria-label", food.length ? `Food eaten per life over generations, from ${food[0].y.toFixed(1)} to ${food.at(-1).y.toFixed(1)}` : "No data yet");
     $("rate-chart").setAttribute("aria-label", rate.length ? `Population firing rate over generations, from ${rate[0].y.toFixed(0)} to ${rate.at(-1).y.toFixed(0)} hertz` : "No data yet");
@@ -1404,10 +1408,8 @@
 
   /* ---------------------------------------------------------------- main loop */
 
-  let phase = 0, last = 0;
-  function tick(ms) {
-    const now = ms / 1000, dt = Math.min(now - last, 0.1);
-    last = now;
+  let phase = 0;
+  function frame(now, dt) {
     if (!state.paused) phase += dt * state.speed / DT_PING;
     while (phase >= 1) {
       phase -= 1;
@@ -1420,12 +1422,64 @@
     updateEnds(dt);
     for (const lane of lanes) lane.draw(lane.over ? 0 : phase, now);
     drawCharts();
+  }
+
+  // Only the visible mode runs. Training in the other one waits and goes on when its mode comes back.
+  let waiting = false;
+  const modes = {
+    sonar: {
+      frame, togglePause,
+      enter() { if (waiting) train.trainer?.start(); waiting = false; },
+      leave() {
+        waiting = Boolean(train.trainer?.running);
+        if (waiting) { train.trainer.pause(); autosave(); }
+        return waiting;
+      },
+    },
+  };
+  let mode = "sonar";
+
+  function setMode() {
+    const next = ["#walk", "#balance"].includes(location.hash) && modes.walk ? "walk" : "sonar"; // #balance is an old name
+    if (next !== mode) {
+      const paused = modes[mode].leave();
+      for (const link of document.querySelectorAll(".modes a")) {
+        link.querySelector("small").textContent = paused && link.dataset.mode === mode ? "training paused" : "";
+      }
+      mode = next;
+      modes[mode].enter();
+      scrollTo(0, 0);
+    }
+    $("app").hidden = mode !== "sonar";
+    $("walk-mode").hidden = mode !== "walk";
+    for (const text of document.querySelectorAll("[data-for]")) text.hidden = text.dataset.for !== mode;
+    for (const link of document.querySelectorAll(".modes a")) {
+      if (link.dataset.mode === mode) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
+  addEventListener("hashchange", setMode);
+
+  let last = 0;
+  function tick(ms) {
+    const now = ms / 1000, dt = Math.min(now - last, 0.1);
+    last = now;
+    modes[mode].frame(now, dt);
     requestAnimationFrame(tick);
   }
+
+  // What ui-body.js shares with this file
+  window.EchoUI = {
+    $, clamp, sum, count, reduced, makeCanvas, fitCanvas, familyColour, drawChart, onSecondClick,
+    colours: { hidden: HIDDEN, motor: MOTOR, food: FOOD, font: FONT },
+    addMode(name, handlers) { modes[name] = handlers; setMode(); },
+  };
+
 
   loadWorld(ECHO_DATA.showcase);
   restoreTraining();
   buildLanes();
   refresh();
+  setMode();
   requestAnimationFrame(tick);
 })();
