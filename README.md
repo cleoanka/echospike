@@ -61,9 +61,9 @@ With its senses cut it falls at once. Tipped over by hand it is weaker: at a lea
 
 <img src="assets/live_human.png" width="100%" alt="Four moments of the human walking: heel lifts, leg swings, arms swing against the legs">
 
-**The raptor balances with its tail.** It was trained like the dog, needs no side support, follows speed orders up to 4 m/s and turns. In 48 unseen runs per case it never fell undisturbed, nor after a full-strength kick at 1.2 or 3 m/s. Locking the tail shows what it does (96 runs each, at 1.2 m/s):
+**The raptor balances with its tail.** It was trained like the dog, needs no side support, follows speed orders up to 4 m/s and turns. In 48 unseen runs per case it never fell undisturbed, nor after a full-strength kick at 1.2 or 3 m/s. To see what the tail does, we silenced its motor neurons, so that its muscles only hold it at rest (96 runs each, at 1.2 m/s):
 
-| Raptor, still up 5 s later | Tail free | Tail locked |
+| Raptor, still up 5 s later | Tail free | Tail held at rest |
 |---|---:|---:|
 | Kick of 100% | 100% | 94% |
 | Kick of 150% | 79% | 57% |
@@ -71,7 +71,7 @@ With its senses cut it falls at once. Tipped over by hand it is weaker: at a lea
 | Tipped over by 10 degrees and still turning | 89% | 55% |
 | Tipped over by 15 degrees and still turning | 73% | 34% |
 
-The brain learned with a free tail, so part of the difference may come from a locked one being new to it. It cannot get up after a fall yet.
+The brain learned with a free tail, so part of the difference may come from a still one being new to it. It cannot get up after a fall yet.
 
 <img src="assets/live_raptor.png" width="100%" alt="A kick from the side at 150%: a wide side step while the tail whips across, then it walks on">
 
