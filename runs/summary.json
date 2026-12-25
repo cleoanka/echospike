@@ -1,0 +1,276 @@
+{
+  "fitness": "seconds survived + 10 * food eaten, averaged over arenas",
+  "held_out_arenas": 128,
+  "held_out": {
+    "gen1_champion": {
+      "fitness": {
+        "mean": 10.192,
+        "se": 0.557
+      },
+      "food": {
+        "mean": 0.227,
+        "se": 0.04
+      },
+      "surv": {
+        "mean": 7.926,
+        "se": 0.162
+      },
+      "rate": {
+        "mean": 6.357,
+        "se": 0.032
+      },
+      "hits": {
+        "mean": 1.492,
+        "se": 0.331
+      },
+      "survived_to_end": 0.0
+    },
+    "final_champion": {
+      "fitness": {
+        "mean": 116.642,
+        "se": 7.979
+      },
+      "food": {
+        "mean": 9.734,
+        "se": 0.702
+      },
+      "surv": {
+        "mean": 19.299,
+        "se": 1.001
+      },
+      "rate": {
+        "mean": 19.56,
+        "se": 0.056
+      },
+      "hits": {
+        "mean": 16.102,
+        "se": 0.901
+      },
+      "survived_to_end": 0.305
+    },
+    "final_deaf": {
+      "fitness": {
+        "mean": 8.214,
+        "se": 0.66
+      },
+      "food": {
+        "mean": 0.328,
+        "se": 0.053
+      },
+      "surv": {
+        "mean": 4.933,
+        "se": 0.136
+      },
+      "rate": {
+        "mean": 20.814,
+        "se": 0.004
+      },
+      "hits": {
+        "mean": 3.266,
+        "se": 0.382
+      },
+      "survived_to_end": 0.0
+    },
+    "final_scrambled_latency": {
+      "fitness": {
+        "mean": 85.129,
+        "se": 7.128
+      },
+      "food": {
+        "mean": 6.953,
+        "se": 0.614
+      },
+      "surv": {
+        "mean": 15.598,
+        "se": 1.004
+      },
+      "rate": {
+        "mean": 19.268,
+        "se": 0.068
+      },
+      "hits": {
+        "mean": 20.055,
+        "se": 1.167
+      },
+      "survived_to_end": 0.219
+    },
+    "notax_champion_in_notax_world": {
+      "fitness": {
+        "mean": 170.231,
+        "se": 4.901
+      },
+      "food": {
+        "mean": 14.008,
+        "se": 0.446
+      },
+      "surv": {
+        "mean": 30.153,
+        "se": 0.577
+      },
+      "rate": {
+        "mean": 27.859,
+        "se": 0.026
+      },
+      "hits": {
+        "mean": 22.492,
+        "se": 0.961
+      },
+      "survived_to_end": 0.906
+    },
+    "notax_champion_in_tax_world": {
+      "fitness": {
+        "mean": 69.399,
+        "se": 6.778
+      },
+      "food": {
+        "mean": 5.703,
+        "se": 0.591
+      },
+      "surv": {
+        "mean": 12.367,
+        "se": 0.881
+      },
+      "rate": {
+        "mean": 27.927,
+        "se": 0.039
+      },
+      "hits": {
+        "mean": 10.641,
+        "se": 0.791
+      },
+      "survived_to_end": 0.109
+    }
+  },
+  "population_gen1_vs_final": {
+    "fit_max": [
+      15.84,
+      143.04
+    ],
+    "fit_mean": [
+      6.459,
+      78.515
+    ],
+    "rate_mean": [
+      30.092,
+      19.206
+    ],
+    "rate_best": [
+      12.21,
+      18.54
+    ],
+    "food_mean": [
+      0.203,
+      6.332
+    ],
+    "food_best": [
+      0.875,
+      11.875
+    ],
+    "surv_mean": [
+      4.428,
+      15.192
+    ],
+    "surv_best": [
+      7.09,
+      24.29
+    ]
+  },
+  "trace_arena": {
+    "seed": [
+      0,
+      2,
+      0,
+      118
+    ],
+    "index": 118,
+    "rule": "held-out arena maximising food + 0.05 * min(pings with danger within 1.2 m, 80) - 0.5 * hits for the final champion; not a typical arena",
+    "gen1": {
+      "fitness": 7.2,
+      "food": 0.0,
+      "surv": 7.2,
+      "rate": 6.78,
+      "hits": 0.0
+    },
+    "final": {
+      "fitness": 292.0,
+      "food": 26.0,
+      "surv": 32.0,
+      "rate": 19.88,
+      "hits": 8.0
+    }
+  },
+  "population_gen1_vs_final_notax": {
+    "fit_max": [
+      30.58,
+      185.75
+    ],
+    "fit_mean": [
+      13.312,
+      116.379
+    ],
+    "rate_mean": [
+      30.132,
+      38.718
+    ],
+    "rate_best": [
+      42.891,
+      27.743
+    ],
+    "food_mean": [
+      0.269,
+      9.166
+    ],
+    "food_best": [
+      1.375,
+      15.375
+    ],
+    "surv_mean": [
+      10.625,
+      24.723
+    ],
+    "surv_best": [
+      16.83,
+      32.0
+    ]
+  },
+  "wall_time": {
+    "evolution_tax_s": 31.7,
+    "evolution_notax_s": 41.0,
+    "total_simulation_s": 74.4
+  },
+  "run": {
+    "generations": 70,
+    "pop": 120,
+    "seed": 0
+  },
+  "config": {
+    "W": 14.0,
+    "H": 10.0,
+    "n_obstacles": 4,
+    "n_hazards": 4,
+    "n_food": 6,
+    "food_r": 0.35,
+    "agent_r": 0.25,
+    "n_rays": 11,
+    "fov": 2.1,
+    "sonar_range": 8.0,
+    "T": 16,
+    "T_in": 12,
+    "dt": 0.005,
+    "n_hidden": 32,
+    "tau": 0.03,
+    "v_max": 2.5,
+    "full_thrust": 6.0,
+    "turn_gain": 0.12,
+    "turn_max": 0.6,
+    "energy_max": 100.0,
+    "energy_start": 50.0,
+    "base_cost": 5.0,
+    "spike_cost": 0.008,
+    "food_gain": 25.0,
+    "crash_cost": 1.0,
+    "hazard_cost": 4.0,
+    "max_steps": 400,
+    "food_bonus": 10.0
+  }
+}
