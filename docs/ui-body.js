@@ -30,7 +30,7 @@
       brain: best, price: cfg.spikeCost, records: {}, trainable: ready.filter(name => name !== "gen1" && brains[name].method !== "gradient"), train: newTrain(), restored: false,
     };
   }).filter(({ brains, best }) => brains[best].method === "gradient" || brains[best].generation > 1);  // the rest cannot walk yet
-  let creature = creatures[0];                      // the engine lists the best walker first
+  let creature = creatures.find(c => c.key === "human") || creatures[0];                      // the engine lists the best walker first
   let train = creature.train;
 
   const nameOf = key => (key === "yours" ? "Your brain" : creature.brains[key].label || "Athlete");

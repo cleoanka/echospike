@@ -34,7 +34,11 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 <img src="assets/live_walk.png" width="100%" alt="An evolved four-legged creature walking past the 39 metre mark in the live page">
 
-Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm whose frequency evolves; its motor spikes drive the joints. No gait is scripted, and spikes and muscle effort are paid for in the fitness, which rewards distance. Kick the creature, tilt the floor, change gravity, or evolve your own.
+Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures, spikes and muscle effort are paid for in the fitness, which rewards distance. Kick the creature, tilt the floor, change gravity, or evolve your own.
+
+**The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait (footfall rhythm, upright trunk, arm swing), but no recorded motion was used. Over 24 unseen runs of 15 s at 1.2 m/s it fell 0 times; one 40% kick brought it down in 13 of 24, one 80% kick in 21.
+
+<img src="assets/live_human.png" width="100%" alt="Four moments of the human walking: heel lifts, leg swings, arms swing against the legs">
 
 | 32 unseen lives of 15 s | Median distance | Falls |
 |---|---:|---:|
