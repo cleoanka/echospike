@@ -64,15 +64,29 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 }
 
 /* ---------- page ---------- */
-.bar { display: flex; align-items: center; gap: 16px; height: 36px; }
+#app {
+  --arena: min(calc((100dvh - 234px) * 1.4), calc(100vw - 500px));
+  display: grid; grid-template-columns: var(--arena) minmax(0, 1fr); gap: 16px 28px;
+  grid-template-areas: "bar bar" "lanes side" "controls controls";
+}
+.bar { grid-area: bar; display: flex; align-items: center; gap: 16px; height: 36px; margin-bottom: -2px; min-width: 0; }
 .bar .playback { margin-left: auto; }
+.bar .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#lanes { grid-area: lanes; min-width: 0; }
+#side { grid-area: side; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#watch { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 
-.lane { --arena: min(calc((100dvh - 234px) * 1.4), calc(100vw - 420px)); display: grid; grid-template-columns: var(--arena) minmax(0, 1fr); gap: 28px; }
-#lanes { margin: 14px 0 16px; }
+.tabs { display: flex; gap: 24px; margin-bottom: 16px; box-shadow: inset 0 -1px var(--edge); }
+.tabs button { position: relative; height: 34px; padding: 0 0 8px; border: 0; background: none; color: var(--muted); font-size: 15px; font-weight: 600; white-space: nowrap; }
+.tabs button[aria-selected="true"] { color: #fff; box-shadow: inset 0 -2px var(--text); }
+.tabs button:hover { color: #fff; }
+.tabs small { margin-left: 8px; color: var(--hidden); font-size: 13px; font-weight: 500; }
+.tabs small:empty { display: none; }
 
 .arena { position: relative; aspect-ratio: 14 / 10; width: 100%; }
 .arena canvas { display: block; width: 100%; height: 100%; border-radius: 4px; background: var(--well); touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
-.lane-name { position: absolute; left: 14px; top: 10px; pointer-events: none; text-shadow: 0 0 6px var(--well), 0 0 2px var(--well); }
+.lane-name { position: absolute; left: 8px; top: 8px; padding: 3px 9px; border-radius: 6px; background: rgb(9 12 18 / .72); pointer-events: none; }
+.lane-name:empty { display: none; }
 .ended {
   position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   padding: 16px; text-align: center; pointer-events: none;
@@ -83,8 +97,8 @@ button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulat
 .ended button { margin-top: 10px; pointer-events: auto; }
 
 /* ---------- readouts ---------- */
-.monitor { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
-.vitals { display: flex; flex-direction: column; gap: 20px; }
+.monitor { flex: 1; display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.vitals { display: flex; flex-direction: column; gap: 18px; }
 .row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 7px; font-weight: 600; }
 .row small { color: var(--muted); font-size: 13px; font-weight: 400; }
 .track { display: flex; gap: 2px; height: 8px; border-radius: 4px; background: #1b2330; overflow: hidden; }
@@ -104,10 +118,11 @@ dd small { font-size: 14px; font-weight: 500; color: var(--muted); letter-spacin
 .damage, [data-bar="damage"] { --c: var(--danger); }
 .spend i { background: var(--c); }
 .raster { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-.raster canvas { flex: 1; display: block; width: 100%; height: 0; min-height: 130px; }
+.plot { position: relative; flex: 1; min-height: 130px; }
+.plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 /* ---------- controls ---------- */
-.controls { display: flex; justify-content: space-between; gap: 32px; padding-bottom: 14px; }
+.controls { grid-area: controls; display: flex; justify-content: space-between; gap: 32px; padding-bottom: 14px; }
 .control h2 { display: flex; justify-content: space-between; margin-bottom: 6px; }
 .control .hint { margin-top: 5px; }
 .control.price { flex: 0 1 340px; }
@@ -120,54 +135,124 @@ output { font-weight: 600; }
 .slider input::-moz-range-thumb { width: 20px; height: 20px; border: 0; border-radius: 50%; background: #f4f1ff; }
 .mark { position: absolute; bottom: 2px; width: 2px; height: 7px; margin-left: -1px; border-radius: 1px; background: var(--muted); pointer-events: none; }
 
-/* ---------- two creatures side by side ---------- */
-.comparing { --arena: min(calc((100vw - 76px) / 2), calc((100dvh - 446px) * 1.4)); }
-.comparing #lanes { display: grid; grid-template-columns: repeat(2, var(--arena)); justify-content: space-between; }
-.comparing .lane { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.comparing .monitor { flex-direction: row; gap: 24px; }
-.comparing .vitals { flex: 0 0 256px; gap: 9px; }
-.comparing .row { margin-bottom: 4px; }
-.comparing .energy .track { height: 10px; }
-.comparing dl { gap: 8px; }
-.comparing dd { font-size: 19px; }
-.comparing .spend .row span { font-size: 13px; }
-.comparing .spend ul { gap: 6px; font-size: 12px; margin-top: 6px; }
-.comparing .spend li::before { margin-right: 4px; }
-.comparing .spend li b { min-width: 1.5em; }
-.comparing .raster { flex: 1; min-width: 0; }
-.comparing .raster small { display: none; }
-.comparing .raster canvas { min-height: 140px; }
+/* ---------- training ---------- */
+#train { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.run { display: flex; align-items: center; gap: 24px; }
+.run .btn { flex: none; width: 168px; height: 46px; font-size: 15px; }
+.run dl { flex: 1; }
+.run dd { font-size: 21px; }
+#train-note { margin-top: -4px; }
+.error { color: #ff9a62; }
+.origin { display: flex; gap: 8px; }
+.btn:disabled { color: #66758a; cursor: default; border-color: #222b38; }
+.btn.armed { border-color: var(--danger); color: #ffb48a; }
+.chart { flex: 1 1 0; display: flex; flex-direction: column; min-height: 78px; }
+.chart.food { flex-grow: 2.2; min-height: 120px; }
+.chart .row { justify-content: flex-start; margin-bottom: 2px; }
+.chart b { margin-left: auto; }
+.chart .plot { min-height: 0; }
+.families .row { justify-content: flex-start; margin-bottom: 5px; }
+.families b { margin-left: auto; }
+.families .track { height: 8px; border-radius: 4px; }
+.families i { opacity: .85; }
+.look h2 { margin-bottom: 4px; white-space: nowrap; }
+.look-row { display: flex; align-items: center; gap: 16px; }
+.look-row .slider { flex: 1; }
+.look output { color: var(--muted); font-weight: 500; }
+.slider input:disabled { opacity: .45; cursor: default; }
+.files { display: flex; align-items: center; gap: 8px; }
+.files .hint { margin-left: 8px; }
 
-@media (max-width: 1360px) { .bar .hint { display: none; } }
-@media (min-width: 1081px) and (max-width: 1240px) { .raster small { display: none; } }
+/* ---------- two creatures side by side, controls in the right column ---------- */
+.comparing #app {
+  --arena: min(calc((100vw - 2 * var(--gap) - 352px) / 2), calc((100dvh - 380px) * 1.4));
+  grid-template-columns: auto minmax(300px, 1fr);
+  grid-template-areas: "bar bar" "lanes side";
+}
+.comparing #lanes { display: grid; grid-template-columns: repeat(2, var(--arena)); gap: 24px; min-height: calc(100dvh - 128px); }
+.lane { min-width: 0; }
+.comparing .lane { display: flex; flex-direction: column; gap: 16px; }
+.comparing .monitor { gap: 22px; }
+.comparing .monitor { flex-direction: row; }
+.comparing .vitals { flex: 0 0 210px; gap: 16px; }
+.comparing dl { gap: 8px; }
+.comparing dt { font-size: 12px; }
+.comparing dd { font-size: 19px; }
+.comparing .vitals dd small { font-size: 12px; }
+.comparing .spend ul { flex-direction: column; gap: 3px; }
+.comparing .spend li { display: flex; align-items: center; }
+.comparing .spend li b { margin-left: auto; text-align: right; }
+.comparing .raster { min-width: 0; padding-bottom: 14px; }
+.comparing .raster small, .comparing .families { display: none; }
+.comparing .controls { flex-direction: column; justify-content: flex-start; gap: 26px; }
+.comparing .control.price { flex: none; }
+.comparing .control .seg { display: flex; }
+.comparing .control .seg button { flex: 1 1 auto; padding: 0 5px; font-size: 13px; }
+.comparing #tools { display: grid; grid-template-columns: 1fr 1fr; }
+.comparing .run { flex-wrap: wrap; gap: 14px; }
+.comparing .run .btn { width: 100%; }
+.comparing .origin { flex-direction: column; }
+.comparing #origins button { padding: 0 2px; font-size: 12.5px; }
+.comparing .chart small { display: none; }
+.comparing .files { flex-wrap: wrap; padding-bottom: 14px; }
+.comparing .files .btn { flex: 1; padding: 0 8px; }
+.comparing .files .hint { flex-basis: 100%; margin: 0; }
+
+@media (max-width: 1480px) {
+  .bar .hint { display: none; }
+  #origins button { padding: 0 7px; font-size: 13px; }
+  .run { gap: 18px; }
+}
+@media (min-width: 1181px) and (max-width: 1300px) { .raster small, .chart small { display: none; } }
+
+@media (min-width: 1181px) and (max-height: 840px) {
+  #train { gap: 8px; }
+  .chart.food { min-height: 110px; }
+  .tabs { margin-bottom: 12px; }
+}
 
 /* ---------- narrow screens: one scrolling column, tools next to the arena ---------- */
-@media (max-width: 1080px) {
+@media (max-width: 1180px) {
   :root { --gap: 16px; }
   header { flex-wrap: wrap; gap: 2px 16px; height: auto; padding: 14px 0 16px; }
   header p { order: 1; flex-basis: 100%; }
-  main { display: flex; flex-direction: column; gap: 16px; padding-bottom: 28px; }
-  #lanes, .lane, .comparing #lanes { display: contents; }
+  #app, .comparing #app { display: flex; flex-direction: column; gap: 16px; padding-bottom: 28px; }
+  #lanes, .lane, .comparing #lanes, .comparing .lane { display: contents; }
   .bar { display: contents; }
   .bar .hint { display: block; margin-top: -8px; }
   .bar .field { flex-wrap: wrap; }
   .bar .playback { order: 2; margin-left: 0; }
-  .arena, .comparing .arena { order: 1; width: 100%; }
+  .arena { order: 1; }
+  #side { order: 4; }
   .controls { order: 3; flex-wrap: wrap; gap: 20px 32px; padding: 0; }
-  .monitor, .comparing .monitor { order: 4; flex-direction: column; gap: 20px; }
-  .comparing .vitals { flex: none; gap: 16px; }
-  .raster canvas, .comparing .raster canvas { flex: none; height: 300px; }
+  .comparing .controls { flex-wrap: nowrap; }
+  .tabs { margin-top: 6px; }
+  .monitor, .comparing .monitor { order: 5; flex: none; flex-direction: column; gap: 20px; }
+  .comparing .vitals { flex: none; }
+  .comparing .raster { padding: 0; }
+  .raster .plot { flex: none; height: 300px; }
   .monitor::before { content: attr(data-name); font-weight: 600; font-size: 16px; }
   .monitor:not([data-name])::before { display: none; }
+  #train { gap: 18px; }
+  .chart, .comparing .chart { flex: none; height: 120px; }
+  .chart.food, .comparing .chart.food { height: 200px; }
+  .files { flex-wrap: wrap; }
 }
 @media (max-width: 560px) {
   .control, .control.price { flex: 1 1 100%; }
   .bar .field { width: 100%; }
   .seg { display: flex; flex: 1; }
-  .seg button { flex: 1 1 auto; height: 38px; padding: 0 6px; gap: 5px; font-size: 13px; }
+  .seg button, .comparing .control .seg button { flex: 1 1 auto; height: 38px; padding: 0 5px; gap: 5px; font-size: 13px; }
+  #brains { display: grid; grid-template-columns: 1fr 1fr; flex: 1 0 100%; }
   .btn { flex: 1; height: 44px; padding: 0 10px; }
   .ended .btn { flex: none; }
   .playback .seg { flex: 1 0 100%; order: 1; }
   .ended-title { font-size: 19px; }
   .row small { font-size: 12px; }
+  .run { flex-wrap: wrap; gap: 14px; }
+  .run .btn { width: 100%; flex: none; }
+  .origin { flex-direction: column; }
+  .origin .btn { flex: none; }
+  .families small { display: none; }
+  .files .hint { flex-basis: 100%; margin: 0; }
 }

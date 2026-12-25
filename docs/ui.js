@@ -1,7 +1,7 @@
 // Live view: draws EchoSim, lets people edit its world, and shows what the brain does.
 (() => {
   "use strict";
-  const { EchoSim, ECHO_DATA } = window;
+  const { EchoSim, EchoTrainer, ECHO_DATA } = window;
   const cfg = EchoSim.cfg;
   const DT_PING = cfg.T * cfg.dt;
   const N_MOTOR = 4, N_HIDDEN = cfg.n_hidden;
@@ -14,13 +14,14 @@
   // Durations in pings
   const GLOW = 20, TRAIL = 62, RING_EVERY = 8, RING_LIFE = 16, RASTER = 30, AVERAGE = 12;
   // Durations in seconds of wall time
-  const BURST = 0.6, GROW = 0.3, FLASH = 0.35, RESTART_AFTER = 6;
+  const BURST = 0.6, GROW = 0.3, FLASH = 0.35, RESTART_AFTER = 6, RESTART_WHILE_TRAINING = 3;
   const MAX_ITEMS = 24, BEAM_STEPS = 240;
 
   const BRAINS = {
-    gen1: ["Generation 1", "The best brain of the first, random generation."],
-    final: ["Generation 70", "The best brain after 70 generations of paying for spikes."],
-    notax: ["Evolved with free spikes", "It evolved without a spike price. Here it pays the price set below."],
+    gen1: ["Generation 1", "Best of the first, random generation."],
+    final: ["Generation 70", "Best after 70 generations of paying."],
+    notax: ["Evolved with free spikes", "Here it pays the price set below."],
+    yours: ["Your brain", "Each new life brings its latest version."],
   };
   const EARS = {
     intact: "Near echoes arrive early, far ones late.",
@@ -39,11 +40,12 @@
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
   const lerp = (a, b, u) => a + (b - a) * u;
+  const count = n => n.toLocaleString("en-US");
   const sum = values => values.reduce((a, b) => a + b, 0);
 
   const state = {
     brain: "final", compare: false, sense: "intact", price: cfg.spike_cost,
-    tool: "food", speed: 1, paused: false,
+    tool: "food", speed: 1, paused: false, tab: "watch",
   };
   const PRICE_MAX = Number($("price").max);
   let lanes = [];
@@ -127,7 +129,7 @@
     g.fillRect(0, 0, 128, 128);
     return canvas;
   }
-  const DOT = { white: softDot("255 255 255"), food: softDot("56 198 255"), violet: softDot("140 110 255"), danger: softDot("255 122 51") };
+  const DOT = { white: softDot("255 255 255"), food: softDot("56 198 255"), danger: softDot("255 122 51") };
 
   // Fine specks, only ever seen inside the light cone
   function makeDust(w, h) {
@@ -167,12 +169,37 @@
     line(g, x - r, y + r, x + r, y - r);
   }
 
-  // Trail colours from the oldest (nearly the background) to the newest (nearly white)
-  const TRAIL_INK = Array.from({ length: 16 }, (_, i) => {
-    const f = i / 15, hue = f ** 1.6, level = 0.12 + 0.8 * f;
-    const mix = (well, a, b) => Math.round(lerp(well, lerp(a, b, hue), level));
-    return `rgb(${mix(9, 90, 244)} ${mix(12, 61, 241)} ${mix(18, 240, 255)})`;
-  });
+  // Family colours use only greens and violet to pink: orange means danger, blue food, yellow motor spikes.
+  function familyColour(hue) {
+    const degrees = hue * 160;
+    return `hsl(${Math.round(degrees < 80 ? 85 + degrees : 175 + degrees)} 62% 66%)`;
+  }
+
+  // Glow and trail colours of one creature; without a family it is violet.
+  const tints = new Map();
+  function tintOf(hue) {
+    if (tints.has(hue)) return tints.get(hue);
+    let deep = [90, 61, 240], glow = [140, 110, 255];
+    if (hue !== null) {
+      const g = makeCanvas(1, 1).getContext("2d");
+      g.fillStyle = familyColour(hue);
+      g.fillRect(0, 0, 1, 1);
+      glow = [...g.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+      deep = glow.map(v => v * 0.75);
+    }
+    const well = [9, 12, 18], pale = [244, 241, 255];
+    const tint = {
+      dot: softDot(glow.join(" ")),
+      rgb: glow.join(" "),
+      // from the oldest part of the trail (nearly the background) to the newest (nearly white)
+      ink: Array.from({ length: 16 }, (_, i) => {
+        const f = i / 15;
+        return `rgb(${well.map((v, k) => Math.round(lerp(v, lerp(deep[k], pale[k], f ** 1.6), 0.12 + 0.8 * f))).join(" ")})`;
+      }),
+    };
+    tints.set(hue, tint);
+    return tint;
+  }
 
   /* ---------------------------------------------------------------- one creature */
 
@@ -181,11 +208,13 @@
       this.root = $("lane").content.firstElementChild.cloneNode(true);
       this.canvas = this.root.querySelector(".arena canvas");
       this.rasterCanvas = this.root.querySelector(".raster canvas");
+      this.tint = tintOf(null);
       this.g = this.canvas.getContext("2d");
       this.rg = this.rasterCanvas.getContext("2d");
       this.ended = this.root.querySelector(".ended");
       this.out = {};
       for (const el of this.root.querySelectorAll("[data-out]")) this.out[el.dataset.out] = el;
+      this.monitor = this.root.querySelector(".monitor");
       this.bars = {};
       for (const el of this.root.querySelectorAll("[data-bar]")) this.bars[el.dataset.bar] = el.style;
       this.energyBox = this.root.querySelector(".energy");
@@ -194,21 +223,31 @@
         "Arena. Arrow keys move a marker, Enter uses the chosen tool at the marker.");
       this.pointer = null;
       this.drag = null;
-      this.sim = new EchoSim(brain, undefined, { sense: state.sense, spikeCost: state.price });
-      this.setName(brain);
+      this.brain = brain;
+      this.sim = new EchoSim("gen1", undefined, { sense: state.sense, spikeCost: state.price });
       listenToPointer(this);
       this.restart();
     }
 
-    setName(brain) {
-      this.name = BRAINS[brain][0];
-      this.root.querySelector(".lane-name").textContent = state.compare ? this.name : "";
-      const monitor = this.root.querySelector(".monitor");
-      if (state.compare) monitor.dataset.name = this.name;
-      else delete monitor.dataset.name;
+    // Your own brain is still changing, so every life picks it up again.
+    loadBrain() {
+      this.name = BRAINS[this.brain][0];
+      this.tint = tintOf(null);
+      if (this.brain === "yours") {
+        const { generation, brain } = shownBrain();
+        this.sim.setBrain(brain);
+        this.generation = generation;
+        this.tint = tintOf(brain.family?.hue ?? null);
+        this.name = `${train.look === "best" ? "Your best brain" : this.name}, generation ${count(generation)}`;
+      } else this.sim.setBrain(this.brain);
+      const named = state.compare || this.brain === "yours";
+      this.root.querySelector(".lane-name").textContent = named ? this.name : "";
+      if (state.compare) this.monitor.dataset.name = this.name;
+      else delete this.monitor.dataset.name;
     }
 
     restart() {
+      this.loadBrain();
       fillSim(this.sim);
       this.drag = null;
       this.dirty = true;
@@ -504,8 +543,8 @@
       g.lineJoin = "round";
       const recent = points.slice(-TRAIL / 2);              // a faint halo behind the newest part
       const halo = g.createRadialGradient(x, y, 0, x, y, 4 * this.px);
-      halo.addColorStop(0, "rgb(150 125 255 / .07)");
-      halo.addColorStop(1, "rgb(150 125 255 / 0)");
+      halo.addColorStop(0, `rgb(${this.tint.rgb} / .07)`);
+      halo.addColorStop(1, `rgb(${this.tint.rgb} / 0)`);
       g.strokeStyle = halo;
       for (const width of [24, 19, 15, 11, 8, 6]) {
         g.lineWidth = width * unit;
@@ -515,7 +554,7 @@
       }
       for (let i = 1; i < points.length; i++) {
         const f = 1 - (points.length - 1 - i) / TRAIL;
-        g.strokeStyle = TRAIL_INK[Math.round(clamp(f, 0, 1) * 15)];
+        g.strokeStyle = this.tint.ink[Math.round(clamp(f, 0, 1) * 15)];
         g.lineWidth = (1 + 3 * f) * unit;
         g.beginPath();
         g.moveTo(...(i === 1 ? points[0] : middle(i - 1)));
@@ -579,7 +618,7 @@
     drawBody(x, y, heading, now) {
       const { g } = this, r = cfg.agent_r * this.px;
       g.globalCompositeOperation = "lighter";
-      glowAt(g, DOT.violet, x, y, r * 4, this.over ? 0.15 : 0.5);
+      glowAt(g, this.tint.dot, x, y, r * 4, this.over ? 0.15 : 0.5);
       const flash = this.hitAt < 0 ? 0 : 1 - (now - this.hitAt) / FLASH;
       glowAt(g, DOT.danger, x, y, r * 4.5, flash);
       g.globalCompositeOperation = "source-over";
@@ -808,16 +847,31 @@
 
   /* ---------------------------------------------------------------- controls */
 
+  const controls = document.querySelector(".controls");
+
+  // Comparing always puts the chosen brain next to generation 70.
+  function shownBrains() {
+    if (!state.compare) return [state.brain];
+    return [state.brain === "final" ? "gen1" : state.brain, "final"];
+  }
+
   function restart() {
     lanes.forEach(lane => lane.restart());
     countdown = 0;
     $("status").textContent = "";
+    refreshLook();
   }
 
   function buildLanes() {
     document.body.classList.toggle("comparing", state.compare);
-    lanes = (state.compare ? ["gen1", "final"] : [state.brain]).map(brain => new Lane(brain));
+    lanes = shownBrains().map(brain => new Lane(brain));
     $("lanes").replaceChildren(...lanes.map(lane => lane.root));
+    // One creature: readouts beside the arena, controls below. Two: readouts below, controls beside.
+    if (state.compare) $("watch").replaceChildren(controls);
+    else {
+      $("watch").replaceChildren(lanes[0].monitor);
+      $("app").append(controls);
+    }
     restart();
   }
 
@@ -835,14 +889,13 @@
   }
 
   function refresh() {
-    const running = state.compare ? ["gen1", "final"] : [state.brain];
-    press("brains", value => running.includes(value));
+    press("brains", value => value === shownBrains()[0]);
     press("ears", value => value === state.sense);
     press("tools", value => value === state.tool);
     press("speeds", value => Number(value) === state.speed);
     $("compare").setAttribute("aria-pressed", state.compare);
     $("pause").textContent = state.paused ? "Resume" : "Pause";
-    $("brain-hint").textContent = state.compare ? "Both start in the same arena. Your edits apply to both." : BRAINS[state.brain][1];
+    $("brain-hint").textContent = state.compare ? "Same arena, and your edits apply to both." : BRAINS[state.brain][1];
     $("ear-hint").textContent = EARS[state.sense];
     const hint = TOOLS[state.tool].hint;
     $("tool-hint").textContent = matchMedia("(pointer: coarse)").matches ? hint.replace("Click", "Tap") : hint;
@@ -850,16 +903,26 @@
     $("price-value").textContent = state.price === 0 ? "free" : state.price.toFixed(3);
     $("price-hint").textContent = `The mark shows the default, ${cfg.spike_cost}.`;
     for (const { sim } of lanes) { sim.sense = state.sense; sim.spikeCost = state.price; }
+    refreshTraining();
   }
 
   choose("brains", brain => {
-    const wasComparing = state.compare;
-    Object.assign(state, { brain, compare: false });
-    if (wasComparing) return buildLanes();
-    lanes[0].sim.setBrain(brain);
-    lanes[0].setName(brain);
-    restart();
+    if (brain === "yours") {
+      state.tab = "train";
+      if (!shownBrain()) {
+        say("train-note", "You have no brain yet. Start training to make one.");
+        $("side").scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
+    showBrain(brain);
   });
+
+  function showBrain(brain) {
+    state.brain = brain;
+    if (brain === "final") state.compare = false;
+    buildLanes();
+  }
   choose("ears", sense => { state.sense = sense; });
   choose("tools", tool => { state.tool = tool; });
   choose("speeds", speed => { state.speed = Number(speed); });
@@ -893,7 +956,8 @@
     lane.ended.hidden = false;
     lane.ate = eaten === 0 ? "It found no food." : `It ate ${eaten} time${eaten === 1 ? "" : "s"}.`;
     $("status").textContent = `${lane.name} starved after ${time.toFixed(1)} seconds. ${lane.ate}`;
-    if (lanes.every(l => l.over)) countdown = RESTART_AFTER;
+    const learning = train.trainer?.running && lanes.some(l => l.brain === "yours");
+    if (lanes.every(l => l.over)) countdown = learning ? RESTART_WHILE_TRAINING : RESTART_AFTER;
   }
 
   function updateEnds(dt) {
@@ -907,6 +971,435 @@
       if (noteEl.textContent !== note) noteEl.textContent = note;
       button.textContent = lanes.length > 1 ? "Restart both" : "Restart now";
     }
+  }
+
+  /* ---------------------------------------------------------------- training */
+
+  const STORE = "echospike.training";
+  const SAVE_EVERY = 20;    // seconds
+  const MAX_POINTS = 2000;  // food results kept for the chart
+  const FIELDS = {          // weights per brain, to check a file before using it
+    w_in: 2 * cfg.n_rays * N_HIDDEN, w_rec: N_HIDDEN * N_HIDDEN, w_out: N_HIDDEN * N_MOTOR,
+    bias_h: N_HIDDEN, bias_m: N_MOTOR, th_h: N_HIDDEN, th_m: N_MOTOR,
+  };
+
+  const TRAINING = "Training. Your progress is saved in this browser as you go.";
+
+  const train = {
+    trainer: null,
+    origin: "random",      // chosen for the next start
+    startedFrom: null,     // origin of the current run
+    newest: null,          // { generation, brain }
+    look: "newest",        // or "best", or one milestone to keep showing
+    families: null,        // { list, count } of the latest generation
+    food: [], rate: [],    // chart points { x, y, spread }
+    pace: [],              // milliseconds of recent generations
+    showNext: false,       // switch the arena to this brain once it exists
+    savedAt: 0, changed: false, redraw: true,
+  };
+
+  function shownBrain() {
+    if (typeof train.look === "object") return train.look;
+    return (train.look === "best" && train.trainer?.best) || train.newest;
+  }
+
+  function say(id, text, isError = false) {
+    $(id).textContent = text;
+    $(id).classList.toggle("error", isError);
+  }
+
+  // Test results are kept here, because the trainer's history only holds the generations.
+  function plotTest({ generation, food, foodSe }) {
+    train.food.push({ x: generation, y: food, spread: foodSe });
+    if (train.food.length > MAX_POINTS) train.food = train.food.filter((_, i) => i % 2 === 0 || i > MAX_POINTS / 2);
+    train.redraw = true;
+  }
+
+  const ratePoint = ({ generation, rateMean }) => ({ x: generation, y: rateMean, spread: 0 });
+
+  function useTrainer(trainer, startedFrom, newest, food = [], families = null) {
+    train.trainer?.dispose();
+    Object.assign(train, { trainer, startedFrom, newest, look: "newest", families, food, rate: trainer.history.map(ratePoint), pace: [], changed: false, redraw: true });
+    trainer.onGeneration = info => {
+      if (trainer !== train.trainer) return;
+      train.newest = { generation: info.generation, brain: info.champion };
+      if (info.families) train.families = { list: info.families, count: info.familyCount };
+      train.changed = true;
+      train.pace = [...train.pace, info.ms].slice(-10);
+      train.rate.push(ratePoint(info));
+      train.redraw = true;
+      if (train.showNext) {
+        train.showNext = false;
+        say("train-note", TRAINING);
+        showBrain("yours");
+        refresh();
+      } else refreshTraining();
+      if (performance.now() - train.savedAt > SAVE_EVERY * 1000) autosave();
+    };
+    trainer.onTest = info => {
+      if (trainer !== train.trainer) return;
+      plotTest(info);
+      train.changed = true;
+      refreshTraining();
+    };
+    trainer.onError = message => say("train-note", message, true);
+  }
+
+  function newTrainer() {
+    const seed = Math.floor(Math.random() * 2 ** 31);
+    useTrainer(new EchoTrainer({ from: train.origin, seed, spikeCost: state.price }), train.origin, null);
+  }
+
+  function startTraining() {
+    if (!train.trainer) newTrainer();
+    if (state.brain !== "yours" || !train.newest) train.showNext = true;
+    train.savedAt = performance.now();
+    say("train-note", train.newest ? TRAINING
+      : "Training. Your first brain enters the arena in a moment.");
+    train.trainer.start();
+  }
+
+  function pauseTraining() {
+    train.trainer.pause();
+    train.showNext = false;
+    say("train-note", "Paused.");
+    autosave();
+  }
+
+  /* ---------- keeping the work ---------- */
+
+  function plainBrain(brain) {
+    const weights = Object.keys(FIELDS).map(key => [key, typeof brain[key] === "string" ? brain[key] : Array.from(brain[key])]);
+    return { ...Object.fromEntries(weights), family: brain.family };
+  }
+
+  function snapshot() {
+    const { trainer, startedFrom, newest, food, families } = train;
+    const training = trainer.save();
+    const short = value => Number(value.toPrecision(5));   // the charts need no more, and storage is small
+    training.history = training.history.map(row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, short(v)])));
+    return JSON.stringify({
+      app: "echospike", version: 1, startedFrom, families, price: state.price,
+      newest: { generation: newest.generation, brain: plainBrain(newest.brain) }, training,
+      food: food.map(p => [p.x, short(p.y), short(p.spread)]),
+    });
+  }
+
+  function autosave() {
+    if (!train.newest || !train.changed) return;
+    train.savedAt = performance.now();
+    try {
+      localStorage.setItem(STORE, snapshot());
+      train.changed = false;
+      say("file-note", "Saved in this browser.");
+    } catch {
+      say("file-note", "This browser cannot keep it. Use Save to file.", true);
+    }
+  }
+
+  function isBrain(brain) {
+    return Boolean(brain) && Object.entries(FIELDS).every(([key, size]) => {
+      const w = brain[key];
+      const values = typeof w === "string" ? new Float32Array(Uint8Array.from(atob(w), c => c.charCodeAt(0)).buffer) : w;
+      return values?.length === size && Array.from(values).every(Number.isFinite);
+    });
+  }
+
+  // Throws if the text is not a complete training state; nothing changes in that case.
+  function openSnapshot(text) {
+    const saved = JSON.parse(text);
+    const { newest, training, food, families } = saved;
+    const numbers = row => row.every(Number.isFinite);
+    const valid = saved.app === "echospike" && [newest, ...training.milestones, ...(training.best ? [training.best] : [])].every(m => m.generation > 0 && isBrain(m.brain))
+      && training.history.every(row => numbers([row.generation, row.rateMean])) && food.every(row => row.length === 3 && numbers(row))
+      && (!families || families.list.every(f => numbers([f.hue, f.share])));
+    if (!valid) throw new Error("not a saved brain");
+    const trainer = new EchoTrainer({ from: training });
+    const origin = saved.startedFrom in ORIGINS ? saved.startedFrom : "random";
+    useTrainer(trainer, origin, newest, food.map(([x, y, spread]) => ({ x, y, spread })), families || null);
+    train.origin = origin;
+    if (saved.price >= 0 && saved.price <= PRICE_MAX) state.price = saved.price;
+    $("price").value = state.price;
+    Object.assign(state, { brain: "yours", tab: "train" });
+  }
+
+  function restoreTraining() {
+    let text = null;
+    try { text = localStorage.getItem(STORE); } catch { /* storage is switched off */ }
+    if (!text) return;
+    try {
+      openSnapshot(text);
+      say("train-note", `Restored generation ${count(train.newest.generation)} from your last visit. Training is paused.`);
+    } catch {
+      say("train-note", "Your last training could not be read, so this is a fresh start.", true);
+    }
+  }
+
+  function saveFile() {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([snapshot()], { type: "application/json" }));
+    link.download = `echospike-generation-${train.newest.generation}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    say("file-note", `Saved generation ${count(train.newest.generation)} to a file.`);
+  }
+
+  async function loadFile(file) {
+    try {
+      openSnapshot(await file.text());
+    } catch {
+      say("file-note", `${file.name} is not a saved echospike brain. Nothing was changed.`, true);
+      return;
+    }
+    say("train-note", `Loaded generation ${count(train.newest.generation)}. Training is paused.`);
+    say("file-note", "");
+    train.changed = true;
+    autosave();
+    buildLanes();
+    refresh();
+  }
+
+  /* ---------- training controls ---------- */
+
+  const ORIGINS = { random: "random brains", final: "Generation 70", notax: "the free-spike brain" };
+
+  // Runs the action at once, or after a second click if it would throw work away.
+  function onSecondClick(button, action) {
+    const label = button.textContent;
+    let timer = 0;
+    const disarm = () => {
+      clearTimeout(timer);
+      timer = 0;
+      button.textContent = label;
+      button.classList.remove("armed");
+    };
+    button.addEventListener("click", () => {
+      if (!train.newest || timer) { disarm(); action(); return; }
+      button.textContent = `Discard ${count(train.newest.generation)} generations?`;
+      button.classList.add("armed");
+      timer = setTimeout(disarm, 5000);
+    });
+  }
+
+  $("train-toggle").addEventListener("click", () => {
+    if (train.trainer?.running) pauseTraining();
+    else startTraining();
+    refresh();
+  });
+  choose("origins", origin => {
+    train.origin = origin;
+    if (train.trainer && !train.newest && !train.trainer.running) { train.trainer.dispose(); train.trainer = null; }
+  });
+  onSecondClick($("start-over"), () => {
+    newTrainer();
+    try { localStorage.removeItem(STORE); } catch { /* nothing was stored */ }
+    say("file-note", "");
+    // The old brain is gone; show a ready-made one until the first new generation is done.
+    if (state.brain === "yours") showBrain("gen1");
+    startTraining();
+    refresh();
+  });
+  $("save-file").addEventListener("click", saveFile);
+  onSecondClick($("load-file"), () => $("file").click());
+  $("file").addEventListener("change", event => {
+    const [file] = event.target.files;
+    event.target.value = "";
+    if (file) loadFile(file);
+  });
+  for (const tab of document.querySelectorAll("[role=tab]")) {
+    tab.addEventListener("click", () => { state.tab = tab.dataset.value; refresh(); });
+    tab.addEventListener("keydown", event => {
+      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      state.tab = state.tab === "watch" ? "train" : "watch";
+      refresh();
+      $(`tab-${state.tab}`).focus();
+    });
+  }
+  $("look").addEventListener("input", event => {
+    const step = Number(event.target.value);
+    const milestones = train.trainer.milestones;
+    lookAt(step < milestones.length ? milestones[step] : "newest");
+    refresh();
+  });
+  choose("looks", lookAt);
+
+  function lookAt(look) {
+    if (!train.newest) return;
+    train.look = look;
+    train.redraw = true;
+    if (state.brain !== "yours") showBrain("yours");
+    else restart();
+  }
+
+  document.addEventListener("visibilitychange", () => { if (document.hidden) autosave(); });
+  addEventListener("pagehide", autosave);
+
+  function refreshTraining() {
+    const { trainer, newest, food, rate, pace } = train;
+    const running = Boolean(trainer?.running), generation = newest?.generation || 0;
+    for (const name of ["watch", "train"]) {
+      const on = state.tab === name;
+      $(name).hidden = !on;
+      $(`tab-${name}`).setAttribute("aria-selected", on);
+      $(`tab-${name}`).tabIndex = on ? 0 : -1;
+    }
+    $("tab-watch").textContent = state.compare ? "World" : "Watch";
+    $("tab-train").firstElementChild.textContent = state.compare ? "Train" : "Train your own";
+    $("train-badge").textContent = running ? (state.compare ? count(generation) : `generation ${count(generation)}`) : "";
+    $("train-toggle").classList.toggle("solid", !running);
+    $("train-toggle").textContent = running ? "Pause training" : generation ? "Continue training" : "Start training";
+    $("train-generation").textContent = count(generation);
+    const ms = pace.length ? sum(pace) / pace.length : 0;
+    $("train-speed").innerHTML = ms ? `${(ms / 1000).toFixed(ms < 950 ? 2 : 1)} <small>s</small>` : "–";
+    $("train-price").textContent = state.price === 0 ? "free" : state.price.toFixed(3);
+    if (trainer) trainer.spikeCost = state.price;
+    press("origins", value => value === train.origin);
+    $("start-over").disabled = !generation;
+    $("save-file").disabled = !generation;
+    $("food-now").textContent = food.length ? food.at(-1).y.toFixed(1) : "";
+    $("rate-now").textContent = rate.length ? `${rate.at(-1).y.toFixed(0)} Hz` : "";
+    if (!trainer && !$("train-note").textContent) say("train-note", "Evolve your own brain in this page, for as long as you like.");
+    if (generation && !running && train.origin !== train.startedFrom) {
+      say("train-note", `Press Start over to begin again from ${ORIGINS[train.origin]}.`);
+    }
+    refreshFamilies();
+    refreshLook();
+  }
+
+  function refreshFamilies() {
+    const { families } = train, bar = $("family-bar");
+    const list = families?.list || [];
+    while (bar.children.length > list.length) bar.lastChild.remove();
+    while (bar.children.length < list.length) bar.append(document.createElement("i"));
+    list.forEach((family, i) => {
+      bar.children[i].style.background = familyColour(family.hue);
+      bar.children[i].style.width = `${family.share * 100}%`;
+    });
+    $("family-count").textContent = families ? (families.count === 1 ? "one has taken over" : `${families.count} left`) : "";
+  }
+
+  function refreshLook() {
+    const slider = $("look"), milestones = train.trainer?.milestones || [], { look, newest } = train;
+    const last = milestones.length;
+    slider.disabled = !newest;
+    press("looks", value => value === look);
+    for (const button of $("looks").children) button.disabled = !newest;
+    slider.max = Math.max(last, 1);
+    let step = last;
+    const shown = shownBrain();
+    if (look !== "newest" && newest) {
+      step = milestones.findIndex(m => m.generation >= shown.generation);
+      if (step < 0) step = last;
+    }
+    slider.value = newest ? step : 1;
+    slider.style.setProperty("--fill", newest && last ? `${step / last * 100}%` : "0%");
+    let text = "after generation 1";
+    if (newest) {
+      const lane = lanes.find(l => l.brain === "yours");
+      text = `${state.compare ? "" : "now showing "}generation ${count(lane ? lane.generation : shown.generation)}`;
+      if (look !== "newest" && Number.isFinite(shown.food) && (!lane || lane.generation === shown.generation)) text += `, ate ${shown.food.toFixed(1)}`;
+    }
+    $("look-value").textContent = text;
+    slider.setAttribute("aria-valuetext", text);
+  }
+
+  /* ---------- charts ---------- */
+
+  function niceStep(range, parts) {
+    const rough = range / parts, unit = 10 ** Math.floor(Math.log10(rough));
+    return unit * [1, 2, 5, 10].find(m => m * unit >= rough);
+  }
+
+  // Average neighbouring points until each covers at least two pixels, so long runs stay legible.
+  function thin(points, perPoint) {
+    const bins = new Map();
+    for (const p of points) {
+      const key = Math.floor(p.x / perPoint);
+      if (!bins.has(key)) bins.set(key, []);
+      bins.get(key).push(p);
+    }
+    return [...bins.values()].map(bin => {
+      const mean = key => sum(bin.map(p => p[key])) / bin.length;
+      return { x: mean("x"), y: mean("y"), spread: mean("spread") };
+    });
+  }
+
+  function drawChart(canvas, points, { colour, floor, labels, parts, empty, best }) {
+    const g = canvas.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = canvas.width / dpr, h = canvas.height / dpr;
+    const left = 30, right = w - 6, top = 8, bottom = h - (labels ? 20 : 8);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const lastX = Math.max(10, train.newest?.generation || 0);
+    const highest = points.reduce((m, p) => Math.max(m, p.y + p.spread), floor);
+    const stepY = niceStep(highest, bottom - top < 45 ? 1 : parts), maxY = Math.ceil(highest / stepY) * stepY;
+    const X = x => lerp(left, right, x / lastX), Y = y => lerp(bottom, top, y / maxY);
+
+    g.font = `500 12px ${FONT}`;
+    g.lineWidth = 1;
+    g.strokeStyle = "#1f2836";
+    g.fillStyle = MUTED;
+    g.textAlign = "right";
+    g.textBaseline = "middle";
+    for (let y = 0; y <= maxY + 1e-9; y += stepY) {
+      line(g, left, Y(y), right, Y(y));
+      g.fillText(String(Math.round(y * 10) / 10), left - 8, Y(y));
+    }
+    if (labels) {
+      const stepX = Math.max(1, niceStep(lastX, w < 340 ? 3 : 5));
+      g.textBaseline = "alphabetic";
+      for (let x = 0; x <= lastX; x += stepX) {
+        const text = count(x), half = g.measureText(text).width / 2;
+        if (x === 0) { g.textAlign = "left"; g.fillText("generation 0", left, h - 3); continue; }
+        const middle = Math.min(X(x), right - half);
+        if (middle - half < left + g.measureText("generation 0").width + 10) continue;
+        g.textAlign = "center";
+        g.fillText(text, middle, h - 3);
+      }
+    }
+    if (!points.length) {
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      if (empty) g.fillText(empty, (left + right) / 2, Y(maxY - stepY * 1.5));
+      return;
+    }
+    const shown = thin(points, Math.max(2 * lastX / (right - left), 1e-9));
+    const trace = () => shown.forEach(p => g.lineTo(X(p.x), Y(p.y)));
+    g.fillStyle = colour;
+    g.globalAlpha = 0.16;
+    g.beginPath();
+    if (points[0].spread) {                      // the standard error of the test
+      shown.forEach(p => g.lineTo(X(p.x), Y(p.y + p.spread)));
+      [...shown].reverse().forEach(p => g.lineTo(X(p.x), Y(Math.max(p.y - p.spread, 0))));
+    }
+    g.fill();
+    g.globalAlpha = 1;
+    g.strokeStyle = colour;
+    g.lineWidth = 2;
+    g.lineJoin = "round";
+    g.beginPath();
+    trace();
+    g.stroke();
+    if (typeof train.look === "object") {
+      g.strokeStyle = "#e6edf3";
+      g.lineWidth = 1;
+      line(g, X(train.look.generation), top, X(train.look.generation), bottom);
+    }
+    if (best) disc(g, X(best.generation), Y(best.food), 4.5, "#0d1117", "#e6edf3", 1.5);
+    const end = shown.at(-1);
+    disc(g, X(end.x), Y(end.y), 3.5, colour, "#0d1117", 2);
+  }
+
+  function drawCharts() {
+    if (state.tab !== "train") return;
+    const resized = [fitCanvas($("food-chart")), fitCanvas($("rate-chart"))].some(Boolean);
+    if (!resized && !train.redraw) return;
+    train.redraw = false;
+    drawChart($("food-chart"), train.food, { colour: FOOD, floor: 4, parts: 4, best: train.trainer?.best, empty: "The first point appears after generation 1." });
+    drawChart($("rate-chart"), train.rate, { colour: HIDDEN, floor: 20, parts: 2, labels: true });
+    const { food, rate } = train;
+    $("food-chart").setAttribute("aria-label", food.length ? `Food eaten per life over generations, from ${food[0].y.toFixed(1)} to ${food.at(-1).y.toFixed(1)}` : "No data yet");
+    $("rate-chart").setAttribute("aria-label", rate.length ? `Population firing rate over generations, from ${rate[0].y.toFixed(0)} to ${rate.at(-1).y.toFixed(0)} hertz` : "No data yet");
   }
 
   /* ---------------------------------------------------------------- main loop */
@@ -926,10 +1419,12 @@
     }
     updateEnds(dt);
     for (const lane of lanes) lane.draw(lane.over ? 0 : phase, now);
+    drawCharts();
     requestAnimationFrame(tick);
   }
 
   loadWorld(ECHO_DATA.showcase);
+  restoreTraining();
   buildLanes();
   refresh();
   requestAnimationFrame(tick);

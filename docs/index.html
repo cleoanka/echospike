@@ -25,8 +25,9 @@
         <button type="button" data-value="gen1">Generation 1</button>
         <button type="button" data-value="final">Generation 70</button>
         <button type="button" data-value="notax">Evolved with free spikes</button>
+        <button type="button" data-value="yours">Your brain</button>
       </div>
-      <button type="button" class="btn" id="compare" aria-pressed="false">Compare 1 and 70</button>
+      <button type="button" class="btn" id="compare" aria-pressed="false">Compare with 70</button>
     </div>
     <p class="hint" id="brain-hint"></p>
     <div class="field playback">
@@ -42,6 +43,64 @@
   </section>
 
   <div id="lanes"></div>
+
+  <div id="side">
+    <div class="tabs" role="tablist" aria-label="Side panel">
+      <button type="button" role="tab" id="tab-watch" data-value="watch" aria-controls="watch"></button>
+      <button type="button" role="tab" id="tab-train" data-value="train" aria-controls="train"><span></span><small id="train-badge"></small></button>
+    </div>
+    <div id="watch" role="tabpanel" aria-labelledby="tab-watch"></div>
+    <section id="train" role="tabpanel" aria-labelledby="tab-train">
+      <div class="run">
+        <button type="button" class="btn solid" id="train-toggle">Start training</button>
+        <dl>
+          <div><dt>Generation</dt><dd id="train-generation">0</dd></div>
+          <div><dt>Each takes</dt><dd id="train-speed">–</dd></div>
+          <div><dt>Spike price</dt><dd id="train-price"></dd></div>
+        </dl>
+      </div>
+      <p class="hint" id="train-note" role="status"></p>
+      <div class="control">
+        <h2 id="origin-label">Start from</h2>
+        <div class="origin">
+          <div class="seg" role="group" aria-labelledby="origin-label" id="origins">
+            <button type="button" data-value="random">Random brains</button>
+            <button type="button" data-value="final">Generation 70</button>
+            <button type="button" data-value="notax">Free-spike brain</button>
+          </div>
+          <button type="button" class="btn" id="start-over">Start over</button>
+        </div>
+      </div>
+      <figure class="chart food">
+        <figcaption class="row"><span>Food eaten per life</span><small>in 64 arenas it never trained in</small><b id="food-now"></b></figcaption>
+        <div class="plot"><canvas role="img" id="food-chart"></canvas></div>
+      </figure>
+      <figure class="chart rate">
+        <figcaption class="row"><span>Firing rate</span><small>average of all 120 brains</small><b id="rate-now"></b></figcaption>
+        <div class="plot"><canvas role="img" id="rate-chart"></canvas></div>
+      </figure>
+      <figure class="families">
+        <figcaption class="row"><span>Families</span><small>each colour descends from one founder</small><b id="family-count"></b></figcaption>
+        <div class="track" id="family-bar"></div>
+      </figure>
+      <div class="control look">
+        <h2><span id="look-label">Show in the arena</span> <output id="look-value" for="look"></output></h2>
+        <div class="look-row">
+          <div class="seg" role="group" aria-labelledby="look-label" id="looks">
+            <button type="button" data-value="newest">Newest</button>
+            <button type="button" data-value="best">Best so far</button>
+          </div>
+          <div class="slider"><input type="range" id="look" min="0" max="1" step="1" value="1" aria-label="Look back at an earlier generation"></div>
+        </div>
+      </div>
+      <div class="files">
+        <button type="button" class="btn" id="save-file">Save to file</button>
+        <button type="button" class="btn" id="load-file">Load from file</button>
+        <input type="file" id="file" accept=".json,application/json" hidden>
+        <p class="hint" id="file-note" role="status"></p>
+      </div>
+    </section>
+  </div>
 
   <section class="controls" aria-label="World and senses">
     <div class="control">
@@ -110,7 +169,7 @@
       </div>
       <div class="raster">
         <div class="row"><span>Brain activity</span><small>each mark is one spike, newest on the right</small></div>
-        <canvas role="img" aria-label="Scrolling spikes of 4 motor and 32 hidden neurons"></canvas>
+        <div class="plot"><canvas role="img" aria-label="Scrolling spikes of 4 motor and 32 hidden neurons"></canvas></div>
       </div>
     </div>
   </article>
@@ -118,6 +177,7 @@
 
 <script src="brains.js"></script>
 <script src="sim.js"></script>
+<script src="train.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>

@@ -14,10 +14,14 @@
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
   const circle = ([x, y, r]) => ({ x: f(x), y: f(y), r: f(r) });
 
+  // Weights are base64 float32, or any array of numbers.
   function decode(brain) {
     const out = {};
     for (const key of ["w_in", "w_rec", "w_out", "bias_h", "bias_m", "th_h", "th_m"]) {
-      out[key] = new Float32Array(Uint8Array.from(atob(brain[key]), c => c.charCodeAt(0)).buffer);
+      const w = brain[key];
+      out[key] = typeof w === "string"
+        ? new Float32Array(Uint8Array.from(atob(w), c => c.charCodeAt(0)).buffer)
+        : Float32Array.from(w);
     }
     return out;
   }
@@ -72,18 +76,20 @@
       };
     }
 
-    constructor(brainKey, arena, { sense = "intact", spikeCost = cfg.spike_cost } = {}) {
+    constructor(brain, arena, { sense = "intact", spikeCost = cfg.spike_cost } = {}) {
       this.sense = sense;
       this.spikeCost = spikeCost;
-      this.setBrain(brainKey);
+      this.setBrain(brain);
       this.reset(arena || window.ECHO_DATA.showcase);
     }
 
     // Swap the network in place; the body and the world stay as they are.
-    setBrain(key) {
-      if (!decoded[key]) throw new Error(`unknown brain: ${key}`);
-      this.brainKey = key;
-      this.brain = decoded[key];
+    // Takes a key of ECHO_DATA.brains or a brain object.
+    setBrain(brain) {
+      const named = typeof brain === "string";
+      if (named ? !decoded[brain] : !brain) throw new Error(`unknown brain: ${brain}`);
+      this.brainKey = named ? brain : null;
+      this.brain = named ? decoded[brain] : decode(brain);
       this.clearState();
     }
 
