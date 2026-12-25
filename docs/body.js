@@ -16,8 +16,10 @@
 //                            apart from pushes that are still being applied
 //   w.push(link, point, impulse, seconds = 0.1)   N s at a world point; link 0 is the root
 //   w.kick(dir, strength)    the page's kick: strength 1 changes the body's velocity by about 1.2 m/s
+//   w.load({ ...brain, getup: secondBrain }), w.env.autoGetUp, w.env.getUp = true   see lie() below
+//   w.tip(direction, angle, spin)   start in mid-fall: lean towards a direction (radians, 0 forward, + right)
 //   w.fallen(), w.position (x y z of the root), w.effort (summed |torque| in N m of the last substep)
-//   w.env                    gravity, friction, assist (0..1), and the orders speed (m/s), turn (rad/s), flip (0 or 1)
+//   w.env                    gravity, friction, strength, wind, sag, terrain, assist (0..1), and the orders speed (m/s), turn (rad/s), flip (0 or 1)
 //   w.engine                 live arrays: base quat rot pos mid q qd vel target torque force load (one entry
 //                            group per link, or per touch point or sensor), and for the spiking brain
 //                            sense charge inSpk drive noise, net.{vH vM active hidSpk motSpk hidV fired}
@@ -48,7 +50,7 @@
   function human() {
     return {
       key: "human", label: "Human", blurb: "Two legs, arms and a waist. The hardest to balance.",
-      minHeight: 0.5, physSteps: 2, commands: true, speeds: true, kickLink: "waist", nHidden: 64,
+      minHeight: 0.5, physSteps: 2, assist: 1, hold: true, evolve: { motorPool: 2 }, commands: true, speeds: true, kickLink: "waist", nHidden: 64,
       root: [capsule("pelvis", [0, 0.96, -0.07], [0, 0.96, 0.07], 0.1, 10, { lethal: true })],
       mid: [
         muscle("waist turn", "root", Y, [0, 1.06, 0], [-0.7, 0, 0.7], 100, 8, 12),
@@ -161,15 +163,24 @@
     floorK: 4e4, floorC: 400, floorGrip: 5e3, limitK: 1500, limitC: 20, bumpK: 2e4, bumpC: 150,
     // sideways support at assist 1: springs that hold the root's roll, heading and sideways position
     assistRoll: [1500, 150], assistTurn: [600, 80], assistSide: [1000, 300],
+    assistHold: [900, 90], // and, for the human, a hold against leaning forward or back
     // random pushes at full strength: change of the body's velocity in m/s, spread over pushTime
     pushFirst: [0.8, 1.8], pushGap: [1.5, 3], pushSize: [0.15, 0.4], pushTime: 0.1, kickSize: 1.2,
     // power use per second at rest, per spike, and per body weight times metre of muscle torque and second
     baseCost: 1, spikeCost: 0.002, effortCost: 2,
     // a life in evolution lasts until a fall or maxTime;
-    // fitness = metres walked - thrift * (cost of spikes + cost of muscles)
-    maxTime: 12, thrift: 0.02,
+    // fitness = metres walked - costs - fallCost
+    // costs = thrift * (cost of spikes + cost of muscles) + slipCost * metres slipped + jerkCost * jerk of the
+    //         muscle commands + shakeCost * joint shaking above about 6 Hz, but at most half of the metres
+    //         walked, so that an early fall never pays;
+    // fallCost: metres for a fall, the first number before the lessons with kicks, then the second
+    // once there are kicks, the share tumbles of all lives starts in mid-fall: at the hardest kicks the
+    // body leans by 25 degrees in a random direction and turns on at 1 rad/s
+    tumbles: 0.2,
+    maxTime: 15, thrift: 0.02, slipCost: 1, jerkCost: 0.01, shakeCost: 0.05, fallCost: [1, 10], shakeHertz: 6,
     // orders of a body that takes commands: m/s, rad/s
     command: { speed: 4, turn: 1 }, lessonSpeed: 1.2,
+    terrainHeight: 0.04, // bumps at terrain 1 rise and sink by about this much
   };
 
   const add = (a, b, k = 1) => a.map((v, i) => v + k * b[i]);
@@ -186,6 +197,12 @@
     if (s.shape === "sphere") return { at: s.at, I: [1, 1, 1, 0, 0, 0].map(v => v * 0.4 * s.mass * s.r * s.r) };
     const [x, y, z] = s.half.map(v => v * v * s.mass / 3);
     return { at: s.at, I: [y + z, x + z, x + y, 0, 0, 0] };
+  }
+
+  // The top of the trunk, in the frame of its link.
+  function cargoSpot(parts, link) {
+    const trunk = parts.find(p => p.link === link), up = trunk.shape === "capsule" ? Math.abs(trunk.turn[4]) * trunk.size[1] + trunk.size[0] : 0;
+    return [trunk.at[0], trunk.at[1] + up, trunk.at[2]];
   }
 
   // Turn a plan into flat tables for the engine and the page.
@@ -308,11 +325,14 @@
       angles: hinges.map(l => pairOf(l, bare(l.name), senseAt)),
       speeds: plan.speeds ? hinges.map(l => pairOf(l, `${bare(l.name)} speed`, senseAt)) : [],
       muscles: hinges.filter(l => l.kd).map(l => pairOf(l, bare(l.name), motorAt)),
-      minHeight: plan.minHeight, startAssist: plan.assist || 0, commands: !!plan.commands,
+      minHeight: plan.minHeight, startAssist: plan.assist || 0, hold: !!plan.hold, evolve: plan.evolve || {}, commands: !!plan.commands,
       kickLink: Math.max(out.findIndex(l => l.name === plan.kickLink), 0),
       nMid: mid.length, nSided: sided.length, nMidWays: motorMid.length, nSideWays: motorSided.length,
       nIn: mid.length + 2 * sided.length, nMotor: motorMid.length + 2 * motorSided.length, nHidden: plan.nHidden,
       inputNames: [...mid, ...both(sided)], motorNames: [...motorMid, ...both(motorSided)],
+      // senses that come from inside, not from the body: pacemaker and orders
+      inner: [...mid, ...sided, ...sided].map(n => (/^(clock|order) /.test(n) ? 1 : 0)),
+      cargoAt: cargoSpot(parts, Math.max(out.findIndex(l => l.name === plan.kickLink), 0)),
       // where the engine puts the senses that are not joints
       at: { clock: senseAt("clock A", -1), order: plan.commands ? senseAt("order speed", 0) : -1,
             turn: plan.commands ? senseAt("order turn", -1) : -1 },
@@ -354,8 +374,11 @@
     const wanted = new Float64Array(N), torque = new Float64Array(N);
     const force = new Float64Array(C), load = new Float64Array(NS), row = new Float64Array(6), L = new Float64Array(36);
     const ends = new Float64Array(12);
+    let slip = 0; // metres the feet slid under load, weighted by the load
     const pushes = Array.from({ length: 8 }, () => ({ left: 0, link: 0, at: new Float64Array(3), f: new Float64Array(3) }));
-    const env = { gravity: cfg.gravity, friction: cfg.friction, spikeCost: cfg.spikeCost, pushes: 0, assist: 0, numb: false,
+    // strength scales the muscles, cargo is kg on the back, wind N sideways, sag the delay of the senses in s
+    const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false,
+                  pushGap: cfg.pushGap, spikeCost: cfg.spikeCost, pushes: 0, assist: 0, numb: false,
                   tilt: 0, nx: 0, ny: 1, level: 0, speed: 0, turn: 0, flip: 0 };
 
     function pose() {
@@ -397,6 +420,70 @@
         const ka = k * row[a];
         if (ka !== 0) for (let b = 0; b < 6; b++) I[m + 6 * a + b] += ka * row[b];
       }
+    }
+
+    // Bumps: a few sine waves whose phases come from the life's seed. The start is flat.
+    const hills = [[1.9, 0.6], [-0.8, 2.3], [3.1, -1.7], [0.9, 3.4], [4.3, 2.2]], phases = new Float64Array(hills.length);
+    const slope = new Float64Array(2); // of the bumps, along x and z, as of the last call
+    function bumps(x, z) {
+      slope[0] = slope[1] = 0;
+      const far = sqrt(x * x + z * z), rise = min(max((far - 1) / 3, 0), 1);
+      if (rise === 0 || !(env.terrain > 0)) return 0;
+      const size = env.terrain * cfg.terrainHeight * 0.65;
+      let sum = 0;
+      for (let n = 0; n < hills.length; n++) {
+        const a = hills[n][0], b = hills[n][1], at = a * x + b * z + phases[n];
+        sum += sin(at);
+        slope[0] += a * cos(at);
+        slope[1] += b * cos(at);
+      }
+      const more = rise < 1 ? size * sum / (3 * far) : 0;
+      slope[0] = slope[0] * size * rise + more * x;
+      slope[1] = slope[1] * size * rise + more * z;
+      return size * rise * sum;
+    }
+    const heightAt = (x, z) => (env.level - x * env.nx) / env.ny + bumps(x, z);
+
+    // The floor contact of one touch point on bumpy ground, where the normal differs from place to place.
+    function bumpy(c, i, x, y, z, h) {
+      const a = 6 * i, gx = base[0] + x, gz = base[2] + z, up = bumps(gx, gz);
+      const dx = slope[0] - env.nx / env.ny, dz = slope[1], n = 1 / sqrt(1 + dx * dx + dz * dz);
+      const nx = -dx * n, ny = n, nz = -dz * n;
+      const depth = ((env.level - gx * env.nx) / env.ny + up - base[1] - y) * ny;
+      if (depth <= 0) return;
+      const vx = vel[a + 3] + vel[a + 1] * z - vel[a + 2] * y;
+      const vy = vel[a + 4] + vel[a + 2] * x - vel[a] * z;
+      const vz = vel[a + 5] + vel[a] * y - vel[a + 1] * x;
+      const vn = vx * nx + vy * ny + vz * nz, f = cfg.floorK * (depth - h * vn) - cfg.floorC * vn;
+      if (f <= 0) return;
+      const m = 1 / sqrt(nx * nx + ny * ny), tx = ny * m, ty = -nx * m; // tangents: t in the x-y plane, s = n x t
+      const sx = -nz * ty, sy = nz * tx, sz = nx * ty - ny * tx;
+      const vt = vx * tx + vy * ty, vs = vx * sx + vy * sy + vz * sz, fast = sqrt(vt * vt + vs * vs);
+      const grip = min(cfg.floorGrip, env.friction * f / max(fast, 1e-9));
+      touched(c, f, fast, h);
+      addForce(i, x, y, z, nx, ny, nz, h * (cfg.floorC + h * cfg.floorK), f);
+      addForce(i, x, y, z, tx, ty, 0, h * grip, -grip * vt);
+      addForce(i, x, y, z, sx, sy, sz, h * grip, -grip * vs);
+    }
+    function touched(c, f, fast, h) {
+      force[c] = f;
+      if (cSensor[c] < 0) return;
+      load[cSensor[c]] += f / weight;
+      slip += h * f / weight * fast;
+    }
+
+    // Weight carried on top of the trunk.
+    let cargo = 0;
+    const plain = { mass: mass.slice(), com: com.slice(), inertia: inertia.slice() };
+    function setCargo(kg) {
+      if (kg === cargo) return;
+      cargo = kg;
+      const i = cfg.kickLink, m0 = plain.mass[i], m = m0 + kg, at = cfg.cargoAt, own = [0, 1, 2].map(r => plain.com[3 * i + r]);
+      mass[i] = m;
+      const now = own.map((v, r) => (m0 * v + kg * at[r]) / m), k = kg * m0 / m, d = at.map((v, r) => v - own[r]);
+      now.forEach((v, r) => { com[3 * i + r] = v; });
+      [k * (d[1] * d[1] + d[2] * d[2]), k * (d[0] * d[0] + d[2] * d[2]), k * (d[0] * d[0] + d[1] * d[1]),
+       -k * d[0] * d[1], -k * d[0] * d[2], -k * d[1] * d[2]].forEach((v, r) => { inertia[6 * i + r] = plain.inertia[6 * i + r] + v; });
     }
 
     // One spring of the sideways support, on axis n of the root (0..2 torque, 3..5 force).
@@ -511,6 +598,11 @@
         const cx = spots[n + 1], cy = spots[n + 2], cz = spots[n + 3];
         const x = pos[k] + rot[w] * cx + rot[w + 1] * cy + rot[w + 2] * cz - r * nx;
         const y = pos[k + 1] + rot[w + 3] * cx + rot[w + 4] * cy + rot[w + 5] * cz - r * ny;
+        if (env.terrain > 0) {
+          force[c] = 0;
+          bumpy(c, i, x, y, pos[k + 2] + rot[w + 6] * cx + rot[w + 7] * cy + rot[w + 8] * cz, h);
+          continue;
+        }
         const depth = env.level - (base[0] + x) * nx - (base[1] + y) * ny;
         force[c] = 0;
         if (depth <= 0) continue;
@@ -521,14 +613,17 @@
         const vn = vx * nx + vy * ny, vt = vx * ny - vy * nx;
         const f = cfg.floorK * (depth - h * vn) - cfg.floorC * vn;
         if (f <= 0) continue;
-        force[c] = f;
-        if (cSensor[c] >= 0) load[cSensor[c]] += f / weight;
+        touched(c, f, sqrt(vt * vt + vz * vz), h);
         const grip = min(cfg.floorGrip, env.friction * f / max(sqrt(vt * vt + vz * vz), 1e-9));
         addForce(i, x, y, z, nx, ny, 0, h * (cfg.floorC + h * cfg.floorK), f);
         addForce(i, x, y, z, ny, -nx, 0, h * grip, -grip * vt);
         addForce(i, x, y, z, 0, 0, 1, h * grip, -grip * vz);
       }
       for (let n = 0; n < B; n++) collide(16 * n, h);
+      if (env.wind) { // steady, with slow gusts
+        const k = 3 * cfg.kickLink, t = steps * dt, gust = 1 + 0.5 * sin(1.7 * t) * sin(0.6 * t + 1);
+        addForce(cfg.kickLink, mid[k], mid[k + 1], mid[k + 2], 0, 0, 1, 0, env.wind * gust);
+      }
       for (let n = 0; n < pushes.length; n++) {
         const p = pushes[n];
         if (p.left <= 0) continue;
@@ -545,6 +640,7 @@
         rail(0, cfg.assistRoll, rot[7], vel[0], h);
         rail(1, cfg.assistTurn, -rot[6], vel[1], h);
         rail(5, cfg.assistSide, base[2], vel[5], h);
+        if (cfg.hold) rail(2, cfg.assistHold, -rot[1], vel[2], h);
       }
 
       // from the hands and feet to the root
@@ -554,12 +650,16 @@
         // a passive joint is a damped spring; a muscle aims for a speed that closes the angle left
         let want = spring[i] * (rest[i] - ahead) - damp[i] * v, give = h * (damp[i] + h * spring[i]);
         if (kd[i] > 0) {
-          const pace = own.servo * (target[i] - ahead), top = tMax[i] * tone, k = kd[i] * tone;
+          const pace = own.servo * (target[i] - ahead), power = env.strength * tone, top = tMax[i] * power, k = kd[i] * power;
           want = k * (min(max(pace, -vMax[i]), vMax[i]) - v);
           give = h * k * (abs(pace) < vMax[i] ? 1 + h * own.servo : 1);
           if (abs(want) > top) { // a muscle at its limit pulls with that and no more
             give *= top / abs(want);
             want = want > 0 ? top : -top;
+          }
+          if (spring[i] > 0) { // a muscle with a tendon beside it
+            want += spring[i] * (rest[i] - ahead) - damp[i] * v;
+            give += h * (damp[i] + h * spring[i]);
           }
         }
         wanted[i] = want;
@@ -642,7 +742,8 @@
     /* the network */
     const NI = cfg.nIn, ways = cfg.nMidWays + 2 * cfg.nSideWays, midIn = cfg.nMid, sideIn = cfg.nSided, midW = cfg.nMidWays, sideW = cfg.nSideWays;
     // constants that a brain may bring along in brain.params
-    const own = { leak: 0, fade: 0, kick: 0, servo: 0, scale: cfg.scale, f0: 0, f1: 0 };
+    const constants = () => ({ leak: 0, fade: 0, kick: 0, servo: 0, scale: cfg.scale, f0: 0, f1: 0, bodyFrame: false, holdClock: false });
+    let own = constants();
     function tune(params = {}) {
       const p = { ...cfg, ...params };
       own.leak = Math.exp(-dt / p.tau);
@@ -651,6 +752,8 @@
       own.servo = p.servo;
       own.scale = { ...cfg.scale, ...params.scale };
       [own.f0, own.f1] = p.paceClock;
+      own.holdClock = !!params.holdClock; // a stopped pacemaker keeps firing at its last phase
+      own.bodyFrame = !!params.bodyFrame; // balance senses in the trunk's own frame, for a lying body
     }
     tune();
     const mirrorIn = i => (i < midIn ? i : i < midIn + sideIn ? i + sideIn : i - sideIn);
@@ -658,7 +761,14 @@
     const drive = new Float64Array(NM), noise = new Float64Array(NM); // per muscle, -1..1; noise is for training
     // what depends on the numbers of hidden neurons and of motor neurons per direction (the pool),
     // which may differ from brain to brain
-    const net = { H: 0, K: 0 };
+    let net = { H: 0, K: 0 };
+    // the brain for walking and, if there is one, a second brain for getting up
+    const seats = [{ net, own }, { net: { H: 0, K: 0 }, own: constants() }];
+    function use(n) {
+      ({ net, own } = seats[n]);
+      if (!own.leak) tune();
+    }
+    const forget = () => { seats[1].net.H = seats[1].net.K = 0; };
     function resize(H, K) {
       if (net.H === H && net.K === K) return;
       const M = ways * K;
@@ -712,10 +822,12 @@
       life.hertz = slow * (fast / slow) ** (1 / (1 + Math.exp(-gene)));
     }
 
-    const life = { time: 0, distance: 0, spikes: 0, spent: 0, tilt: 0, fell: false, fallTime: 0, hertz: 1,
+    // for the fitness, measured only during lives in evolution
+    const calmness = { on: false, jerk: 0, shake: 0, slow: new Float64Array(N), slower: new Float64Array(N), last: new Float64Array(NM) };
+    const life = { rising: false, down: 0, standing: 0, falls: 0, getUps: 0, stretch: 0, stretchStart: 0, longest: 0, kickTime: -9, time: 0, distance: 0, spikes: 0, spent: 0, tilt: 0, fell: false, fallTime: 0, hertz: 1,
                    base: 0, spikeCost: 0, effort: 0, tickSpikes: 0, pushed: false, kicks: 0, facing: 0, phase: 0 };
     const push0 = { link: 0, point: new Float64Array(3), impulse: new Float64Array(3) };
-    let rng = 0, nextPush = 0, steps = 0, nFired = 0, startX = 0, work = 0;
+    let rng = 0, nextPush = 0, steps = 0, nFired = 0, startX = 0, work = 0, stand = 1;
     const kicked = []; // times of kicks that are not yet survived
     function random() {
       rng = (rng + 0x6d2b79f5) | 0;
@@ -762,7 +874,21 @@
       life.time = life.distance = life.spikes = life.spent = life.tilt = life.fallTime = life.base = life.spikeCost = 0;
       life.effort = life.tickSpikes = life.kicks = life.facing = life.phase = 0;
       life.fell = life.pushed = false;
+      slip = 0;
       startX = feetX();
+      let h = imul(seed | 0, 0x9e3779b1) ^ 0x5bd1e995; // apart from random(), so that flat lives stay as they were
+      for (let n = 0; n < phases.length; n++) {
+        h = imul(h ^ (h >>> 15), 0x2c1b3c6d) + n;
+        phases[n] = (h >>> 0) / 4294967296 * 2 * Math.PI;
+      }
+      calmness.jerk = calmness.shake = 0;
+      for (const a of [calmness.slow, calmness.slower, calmness.last, past]) a.fill(0);
+      life.kickTime = -9;
+      life.down = life.standing = life.falls = life.getUps = life.stretch = life.stretchStart = life.longest = 0;
+      life.rising = false;
+      env.getUp = false;
+      use(0);
+      stand = base[1];
     }
     const reach = c => { // height of a touch point relative to the root
       const w = 9 * cLink[c], n = 7 * c;
@@ -773,6 +899,27 @@
       let sum = 0;
       for (let n = 0; n < footLinks.length; n++) sum += mid[3 * footLinks[n]];
       return base[0] + sum / footLinks.length;
+    }
+
+    // Tip the standing body rigidly about the ground between its feet: it leans by angle towards the
+    // direction (radians from forward to the right) and keeps turning that way at spin rad/s.
+    function tip(direction, angle, spin) {
+      const ax = sin(direction), az = -cos(direction), s = sin(angle / 2), w = cos(angle / 2); // axis: up x direction
+      const [x, y, z, v] = quat, px = feetX(), dx = base[0] - px, dy = base[1], dz = base[2];
+      quat[0] = w * x + ax * s * v - az * s * y;
+      quat[1] = w * y + az * s * x - ax * s * z;
+      quat[2] = w * z + az * s * v + ax * s * y;
+      quat[3] = w * v - ax * s * x - az * s * z;
+      const c = cos(angle), n = sin(angle), along = (ax * dx + az * dz) * (1 - c);
+      const bx = dx * c - az * dy * n + ax * along, by = dy * c + (az * dx - ax * dz) * n, bz = dz * c + ax * dy * n + az * along;
+      base[0] = px + bx; base[2] = bz;
+      vel[0] = ax * spin; vel[1] = 0; vel[2] = az * spin;
+      vel[3] = -az * spin * by; vel[4] = (az * bx - ax * bz) * spin; vel[5] = ax * spin * by;
+      pose();
+      let lowest = 0;
+      for (let c = 0; c < C; c++) lowest = min(lowest, reach(c));
+      base[1] = -lowest;
+      life.kickTime = life.time;
     }
 
     // Impulse at a world point, spread over some seconds.
@@ -797,6 +944,7 @@
       impulse[0] = x * totalMass; impulse[1] = y * totalMass; impulse[2] = z * totalMass;
       push(cfg.kickLink, point, impulse);
       kicked.push(life.time);
+      life.kickTime = life.time;
       life.pushed = true;
     }
 
@@ -811,12 +959,22 @@
       }
     }
     // The pacemaker's pace: a gene, or, in a body that takes orders, set by the ordered speed.
-    const hertz = () => (!cfg.commands ? life.hertz : env.speed < 0.1 ? 0 : own.f0 + own.f1 * env.speed);
+    const hertz = () => (life.rising ? 0 : !cfg.commands ? life.hertz : env.speed < 0.1 ? 0 : own.f0 + own.f1 * env.speed);
 
     function feel() {
       sense.fill(0);
       const l = midIn, r = midIn + sideIn, { scale } = own;
-      if (!env.numb) {
+      if (!env.numb && own.bodyFrame) {
+        const along = c => vel[3] * rot[c] + vel[4] * rot[3 + c] + vel[5] * rot[6 + c];
+        const about = c => vel[0] * rot[c] + vel[1] * rot[3 + c] + vel[2] * rot[6 + c];
+        pair(0, 1, -rot[3] / scale.lean);
+        pair(2, 3, -about(2) / scale.spin);
+        pair(4, 5, along(0) / scale.drift);
+        pair(r, l, -rot[5] / scale.lean);
+        pair(r + 1, l + 1, about(0) / scale.spin);
+        pair(r + 2, l + 2, -about(1) / scale.turn);
+        pair(r + 3, l + 3, along(2) / scale.drift);
+      } else if (!env.numb) {
         const n = 1 / sqrt(rot[0] * rot[0] + rot[6] * rot[6] + 1e-12);
         const fx = rot[0] * n, fz = rot[6] * n; // where the body faces on the ground
         // life.facing is where it should face, positive to the right like an ordered turn
@@ -829,17 +987,19 @@
         pair(r + 2, l + 2, -vel[1] / scale.turn);
         pair(r + 3, l + 3, (vel[5] * fx - vel[3] * fz) / scale.drift);
         pair(r + 4, l + 4, wrapped / scale.heading);
+      }
+      if (!env.numb) {
         hinges(cfg.angles, q, true, 0);
         hinges(cfg.speeds, qd, false, scale.speed);
         for (let s = 0; s < NS; s++) sense[cfg.sensors[s].sense] = load[s] / scale.load;
       }
       // the pacemaker: sine and cosine; the right side gets them half a cycle later
       const c = cfg.at.clock;
-      if (hertz() > 0) {
+      if (hertz() > 0 || (own.holdClock && !life.rising)) {
         pair(c, c + sideIn, sin(life.phase));
         pair(c + 1, c + 1 + sideIn, cos(life.phase));
       }
-      if (cfg.commands) {
+      if (cfg.commands && !life.rising) { // orders wait until it stands
         const o = cfg.at.order, half = cfg.command.speed / 2;
         sense[o] = env.speed / half;
         sense[o + 1] = (env.speed - half) / half;
@@ -848,11 +1008,21 @@
       }
     }
 
+    // The senses of up to 0.2 s ago, for a body whose nerves are slow.
+    const LAGS = Math.ceil(0.2 / dt) + 1, past = new Float64Array(LAGS * NI);
+    function delay() {
+      const now = steps % LAGS, then = (steps + LAGS - min(Math.round(env.sag / dt), LAGS - 1)) % LAGS;
+      past.set(sense, now * NI);
+      // the pacemaker and the orders are not felt, so they are not late
+      for (let i = 0; i < NI; i++) if (!cfg.inner[i]) sense[i] = past[then * NI + i];
+    }
+
     // One substep of the network; returns its spikes.
     function think(t) {
       const { H, M, wIn, wRec, wOut, biasH, thH, vH, curH, fired, hidSpk, hidV, biasM, thM, vM, curM, active, motSpk } = net;
       const { leak, fade, kick } = own;
       feel();
+      if (env.sag > 0) delay();
       curH.set(biasH);
       for (let i = 0; i < NI; i++) {
         inSpk[t * NI + i] = 0;
@@ -911,18 +1081,63 @@
 
     function hasFallen() { // the head or the trunk touched the floor, or the body sank down
       for (let c = 0; c < C; c++) if (cLethal[c] && force[c] > 0) return true;
-      return base[0] * env.nx + base[1] * env.ny - env.level < cfg.minHeight;
+      return base[0] * env.nx + base[1] * env.ny - env.level - bumps(base[0], base[2]) < cfg.minHeight;
+    }
+
+    // Jerk is the change of the muscle commands; shaking is what is left of the joints' speeds after
+    // two low-pass filters have taken out the slow movement.
+    const settle = 1 - Math.exp(-2 * Math.PI * cfg.shakeHertz * dt);
+    function watch() {
+      const { slow, slower, last } = calmness;
+      let jerk = 0, shake = 0;
+      for (let n = 0; n < NM; n++) {
+        jerk += abs(drive[n] - last[n]);
+        last[n] = drive[n];
+        const i = cfg.muscles[n].link;
+        slow[i] += settle * (qd[i] - slow[i]);
+        const high = qd[i] - slow[i];
+        slower[i] += settle * (high - slower[i]);
+        shake += (high - slower[i]) * (high - slower[i]);
+      }
+      calmness.jerk += jerk / NM;
+      calmness.shake += shake / NM * dt;
+    }
+
+    // A fallen body with a second brain: after a moment on the ground, or when asked, that brain takes
+    // over with full muscles, until the body has stood for half a second.
+    function lie() {
+      if (!life.rising) {
+        if (!env.getUp && !(env.autoGetUp && life.down > 0.8)) return;
+        life.rising = true;
+        life.down = life.standing = 0;
+        use(1);
+        calm();
+      }
+      env.getUp = false;
+      const high = base[0] * env.nx + base[1] * env.ny - env.level - bumps(base[0], base[2]);
+      life.standing = high > 0.9 * stand && life.tilt < 0.2 ? life.standing + cfg.dtTick : 0;
+      if (life.standing > 0.5) {
+        life.fell = false;
+        life.getUps++;
+        life.facing = atan2(rot[6], rot[0]);
+        life.stretchStart = life.distance;
+      } else if (life.down < 8) return;
+      life.rising = false; // it stands, or it lies down again for the next try
+      life.down = 0;
+      use(0);
+      calm();
     }
 
     // One tick: sense, think and move T times. A fallen body goes limp and stays in the world.
     function tick(silent) {
-      const alive = !life.fell;
+      if (life.fell && seats[1].net.H) lie();
+      const alive = !life.fell || life.rising, tone = alive ? 1 : max(1 - life.down / 0.3, 0.03);
       let spikes = 0, effort = 0;
       life.pushed = false;
-      if (alive && env.pushes > 0 && life.time >= nextPush) {
+      if (!life.fell && env.pushes > 0 && life.time >= nextPush) {
         const angle = 2 * Math.PI * random(), size = env.pushes * between(cfg.pushSize);
         shove(size * cos(angle), 0, size * sin(angle));
-        nextPush += between(cfg.pushGap);
+        nextPush += between(env.pushGap);
       }
       for (let t = 0; t < T; t++) {
         if (alive && !silent) {
@@ -933,13 +1148,14 @@
             aim(m.link, drive[n] + noise[n]);
           }
           life.phase = (life.phase + 2 * Math.PI * hertz() * dt) % (2 * Math.PI);
-          life.facing += env.turn * dt;
+          if (!life.rising) life.facing += env.turn * dt;
         }
-        move(alive ? 1 : 0.03);
+        move(tone);
         effort += work;
+        if (calmness.on) watch();
       }
-      if (!alive) return;
-      const n = 1 / sqrt(rot[0] * rot[0] + rot[6] * rot[6] + 1e-12);
+      if (life.fell) life.down += cfg.dtTick;
+      if (!alive && !seats[1].net.H) return;
       life.time = steps * dt;
       life.spikes += spikes;
       life.tickSpikes = spikes;
@@ -947,40 +1163,60 @@
       life.spikeCost = env.spikeCost * spikes;
       life.effort = cfg.effortCost * effort * dt / weight;
       life.spent += life.spikeCost + life.effort;
-      // a body that can turn counts the way it covers forwards; the others how far their feet got
-      if (cfg.commands) life.distance += (vel[3] * rot[0] + vel[5] * rot[6]) * n * cfg.dtTick;
+      // a body that takes orders counts its way in the ordered direction; the others how far their feet got
+      if (cfg.commands) life.distance += (vel[3] * cos(life.facing) + vel[5] * sin(life.facing)) * cfg.dtTick;
       else life.distance = feetX() - startX;
       life.tilt = atan2(sqrt(rot[1] * rot[1] + rot[7] * rot[7]), rot[4]);
+      if (life.fell) return;
+      life.stretch = life.distance - life.stretchStart;
+      life.longest = max(life.longest, life.stretch);
       life.fell = hasFallen();
+      if (life.fell) {
+        life.falls++;
+        life.down = 0;
+        kicked.length = 0;
+      }
       while (kicked.length && !life.fell && life.time >= kicked[0] + 3) {
         kicked.shift();
         life.kicks++;
       }
     }
 
-    // A whole life of the loaded brain; writes seconds, metres, spikes and cost to out[at..].
-    function live(seed, { spikeCost, assist, pushes: strength }, out, at) {
+    // A whole life of the loaded brain; writes seconds, metres, spikes, cost, fell, slip, jerk and shaking
+    // to out[at..].
+    function live(seed, { spikeCost, assist, pushes: strength, pushGap = cfg.pushGap, terrain = 0, lifeTime = cfg.maxTime, tumble = 0 }, out, at) {
       env.spikeCost = spikeCost;
       env.assist = assist;
       env.pushes = strength;
+      env.pushGap = pushGap;
+      env.terrain = terrain;
+      calmness.on = true;
       env.speed = cfg.commands ? cfg.lessonSpeed : 0;
       reset(seed);
-      while (!life.fell && life.time < cfg.maxTime - 1e-9) tick(false);
+      if (tumble > 0 && random() < cfg.tumbles) tip(2 * Math.PI * random(), tumble * 0.44, tumble);
+      while (!life.fell && life.time < lifeTime - 1e-9) tick(false);
       out[at] = life.time;
       out[at + 1] = life.distance;
       out[at + 2] = life.spikes;
       out[at + 3] = life.spent;
+      out[at + 4] = life.fell ? 1 : 0;
+      out[at + 5] = slip;
+      out[at + 6] = calmness.jerk;
+      out[at + 7] = calmness.shake;
     }
 
-    return { loadHalf, loadWhole, reset, calm, tick, live, push, shove, setFloor, pose, aim, move, hasFallen, env, life, push0, net,
+    return { loadHalf, loadWhole, tip, reset, calm, tick, live, push, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
+             get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
-             tune, own, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, retime: () => { startX = feetX(); } };
+             tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, setCargo, heightAt, calmness, retime: () => { startX = feetX(); } };
   }
 
   /* ---------------------------------------------------------------- the bodies */
 
   const bodies = {};
   for (const plan of PLANS) bodies[plan.key] = compile(plan);
+  // every brain of a body that the page ships, the gradient-trained ones included
+  const startsOf = key => ({ ...(window.HUMAN_BRAIN && key === "human" && { athlete: window.HUMAN_BRAIN }), ...brainsOf(key) });
   const brainsOf = key => window.BODY_DATA?.bodies?.[key]?.brains || {};
   const body = key => {
     if (!Object.hasOwn(bodies, key)) throw new Error(`unknown body: ${key}`);
@@ -1050,11 +1286,12 @@
         e.pose();
       },
       push: e.push,
+      tip: e.tip,
       kick([x, y, z], strength) { const n = strength * cfg.kickSize / (Math.hypot(x, y, z) || 1); e.shove(x * n, y * n, z * n); },
       fallen: e.hasFallen,
       get effort() { return e.effort(); },
       // the page's own spiking brain in this world
-      load(brain) { loadBrain(e, cfg, brain); },
+      load(brain) { loadBrains(e, cfg, brain); },
       tick() { e.tick(false); },
     };
     w.reset(seed);
@@ -1067,21 +1304,35 @@
   const TH_MIN = 0.3;
   const N_ELITE = 3, K_TOUR = 3, CROSSED = 0.75;
   // step sizes are in units of each field's spread among random brains
-  const SIGMA = 1, SIGMA_MIN = 0.3, SIGMA_MAX = 3, MUTATED = 0.06, JUMPED = 0.003, JUMP = 5;
+  // a finely trained brain needs far smaller steps than a random one: [first, smallest, largest]
+  const SIGMAS = { random: [1, 0.3, 3], evolution: [1, 0.3, 3], gradient: [0.1, 0.02, 1] }, MUTATED = 0.06, JUMPED = 0.003, JUMP = 5;
   const N_TEST = 64, TEST_EVERY = 5;
   const POP_MIN = N_ELITE + 2, POP_MAX = 1000;
   const MAX_HISTORY = 4000, MAX_MILESTONES = 40, MAX_FAMILIES = 12;
   const EARLY_MILESTONES = [1, 2, 5, 10, 20, 50];
   // Lessons: while the best tenth of a generation walks further than the second number of metres, the
-  // sideways support fades and then random pushes grow; below the first number they step back.
-  const SUPPORT_LESSON = [2.5, 4], PUSH_LESSON = [4, 7], LESSON_STEP = 0.01;
-  const STRIDE = 4; // numbers per life: seconds, metres, spikes, cost
+  // sideways support fades; below the first number it comes back. Without support, and past
+  // KICKS_FROM metres, every life has kicks from random directions, which get stronger while the best
+  // tenth falls in less than the first share of its lives and weaker above the second.
+  const SUPPORT_LESSON = [2.5, 4], SUPPORT_STEP = 0.01;
+  const KICKS_FROM = 6, KICK_LESSON = [0.25, 0.5], KICK_STEP = 0.02, KICK_FIRST = 0.1, KICKS_TRAINED = 0.3, KICK_TOP = 0.8, KICK_GAP = [2.5, 5];
+  const LIVES = 2, LIVES_KICKED = 5; // per brain and generation
+  const STRIDE = 8; // numbers per life: seconds, metres, spikes, cost, fell, metres slipped, jerk, shaking
 
   // How the genome of a body's brain is laid out: [field, length, mean and spread of a random brain].
   // Only the left half of the brain is stored; the right half is its mirror image.
   const layouts = {};
+  // The body's settings with the size and the constants of the brains that are to be evolved.
+  function shaped(cfg, origin) {
+    if (origin === "random") return { ...cfg, ...cfg.evolve, sigmas: SIGMAS.random, heritage: {} };
+    const { params, skills, commandRange } = origin, trained = origin.trained || origin.method === "gradient";
+    if (!origin.mirrored) throw new Error("only mirrored brains can evolve here");
+    return { ...cfg, sigmas: SIGMAS[trained ? "gradient" : "evolution"], nHidden: origin.nHidden || cfg.nHidden, motorPool: origin.motorPool || 1,
+             heritage: Object.fromEntries(Object.entries({ params, skills, commandRange, trained }).filter(([, v]) => v)) };
+  }
+
   function layoutOf(cfg) {
-    return (layouts[cfg.key] ||= (() => {
+    return (layouts[`${cfg.key} ${cfg.nHidden} ${cfg.motorPool}`] ||= (() => {
       const H = cfg.nHidden, half = H / 2, nM = (cfg.nMidWays + cfg.nSideWays) * cfg.motorPool;
       const fields = [
         ["w_in", cfg.nIn * half, 0, 0.6],
@@ -1110,7 +1361,8 @@
     })());
   }
 
-  function workerMain(engine, { size, H, K, STRIDE }) {
+  function workerMain(engine, { size, H, K, STRIDE, params }) {
+    engine.tune(params);
     self.onmessage = ({ data: { genomes, nGenomes, seeds, rules } }) => {
       const n = seeds.length, out = new Float64Array(nGenomes * n * STRIDE);
       for (let g = 0; g < nGenomes; g++) {
@@ -1135,7 +1387,7 @@
       this.timer = 0;
       this.size = size || Math.min(Math.max((navigator.hardwareConcurrency || 4) - 2, 1), 8);
       try {
-        const spec = { size: this.genome, H: cfg.nHidden, K: cfg.motorPool, STRIDE };
+        const spec = { size: this.genome, H: cfg.nHidden, K: cfg.motorPool, STRIDE, params: cfg.heritage.params };
         const source = `"use strict";(${workerMain})((${makeEngine})(${JSON.stringify(cfg)}), ${JSON.stringify(spec)});`;
         this.url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
         for (let i = 0; i < this.size; i++) this.addWorker();
@@ -1230,6 +1482,7 @@
 
     runLocally() {
       this.local = { engine: makeEngine(this.cfg), task: null, at: 0, out: null };
+      this.local.engine.tune(this.cfg.heritage.params);
       this.onError("Web workers are not available; training continues more slowly in the page.");
       this.dispatch();
     }
@@ -1319,7 +1572,7 @@
   // Same format as the brains in BODY_DATA.
   function toBrain(cfg, genomes, index, more) {
     const { fields, size } = layoutOf(cfg), brain = { body: cfg.key, method: "evolution", mirrored: true,
-      nHidden: cfg.nHidden, motorPool: cfg.motorPool, ...more };
+      nHidden: cfg.nHidden, motorPool: cfg.motorPool, ...cfg.heritage, ...more };
     let at = index * size;
     for (const [key, len] of fields) {
       brain[key] = toBase64(genomes.subarray(at, at + len));
@@ -1333,7 +1586,7 @@
     const { fields, size } = layoutOf(cfg), genome = new Float32Array(size);
     let at = 0;
     for (const [key, len] of fields) {
-      const w = brain[key] && numbers(brain[key]);
+      const w = key === "freq" && !brain.freq ? [0] : brain[key] && numbers(brain[key]);
       if (!w || w.length !== len) throw new Error(`this brain does not fit the body ${cfg.key}: ${key}`);
       genome.set(w, at);
       at += len;
@@ -1364,6 +1617,17 @@
     engine.calm();
   }
 
+  // The brain and, if it has one, its second brain for getting up.
+  function loadBrains(engine, cfg, brain) {
+    engine.forget();
+    if (brain.getup) {
+      engine.use(1);
+      loadBrain(engine, cfg, brain.getup);
+    }
+    engine.use(0);
+    loadBrain(engine, cfg, brain);
+  }
+
   // Random, unstructured brains; a per-genome threshold gain spreads them from calm to manic.
   function randomGenomes(cfg, rng, pop) {
     const { fields, size } = layoutOf(cfg), genomes = new Float32Array(pop * size);
@@ -1381,14 +1645,15 @@
     return genomes;
   }
 
-  function mutate(cfg, rng, genomes, index, sigma) {
+  // factor scales how many genes change
+  function mutate(cfg, rng, genomes, index, sigma, factor = 1) {
     const { fields, size } = layoutOf(cfg);
     let at = index * size;
     for (const [key, len, , spread] of fields) {
       for (const end = at + len; at < end; at++) {
         const dice = rng.uniform();
-        if (dice > MUTATED + JUMPED) continue;
-        genomes[at] += (dice < JUMPED ? JUMP : sigma) * spread * rng.normal();
+        if (dice > (MUTATED + JUMPED) * factor) continue;
+        genomes[at] += (dice < JUMPED * factor ? JUMP * Math.min(sigma, 1) : sigma) * spread * rng.normal();
         if (key.startsWith("th")) genomes[at] = Math.max(genomes[at], TH_MIN);
       }
     }
@@ -1396,21 +1661,21 @@
 
   // The first generation: random brains, or one brain and its mutated copies. Each founds a family.
   function firstPopulation(cfg, rng, origin, pop) {
-    const { size } = layoutOf(cfg), sigma = new Float32Array(pop).fill(SIGMA);
+    const { size } = layoutOf(cfg), [first] = cfg.sigmas, sigma = new Float32Array(pop).fill(first);
     const family = Array.from({ length: pop }, (_, g) => g);
     if (origin === "random") return { genomes: randomGenomes(cfg, rng, pop), sigma, family };
     const parent = fromBrain(cfg, origin), genomes = new Float32Array(pop * size);
     for (let g = 0; g < pop; g++) {
       genomes.set(parent, g * size);
-      if (g > 0) mutate(cfg, rng, genomes, g, SIGMA);
+      if (g > 0) mutate(cfg, rng, genomes, g, first);
     }
     return { genomes, sigma, family };
   }
 
   // Next generation: elites unchanged; the rest are children of tournament winners, who take about
   // half of their neurons from a second parent and then mutate. The better parent gives the family.
-  function breed(cfg, rng, parents, pop) {
-    const { fitness } = parents, n = fitness.length, { size, blocks } = layoutOf(cfg);
+  function breed(cfg, rng, parents, pop, factor) {
+    const { fitness } = parents, n = fitness.length, { size, blocks } = layoutOf(cfg), [, smallest, largest] = cfg.sigmas;
     const genomes = new Float32Array(pop * size), sigma = new Float32Array(pop), family = [];
     const ranked = Array.from(fitness.keys()).sort((a, b) => fitness[b] - fitness[a]);
     const winner = () => {
@@ -1438,14 +1703,25 @@
         }
       }
       // each lineage carries its own step size, which mutates first and is selected with the brain
-      sigma[g] = Math.min(Math.max(sigma[g] * Math.exp(0.25 * rng.normal()), SIGMA_MIN), SIGMA_MAX);
-      mutate(cfg, rng, genomes, g, sigma[g]);
+      sigma[g] = Math.min(Math.max(sigma[g] * Math.exp(0.25 * rng.normal()), smallest), largest);
+      mutate(cfg, rng, genomes, g, sigma[g], factor);
     }
     return { genomes, sigma, family };
   }
 
+  // A family's name: three short syllables.
+  function familyName(id) {
+    const starts = "b d f g k l m n p r s t v z".split(" "), vowels = "a e i o u".split(" ");
+    let h = (id + 1) * 2654435761 >>> 0, name = "";
+    for (let n = 0; n < 3; n++) {
+      name += starts[h % starts.length] + vowels[(h >>> 8) % vowels.length];
+      h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0;
+    }
+    return name[0].toUpperCase() + name.slice(1);
+  }
+
   // Golden-ratio steps keep the hues of neighbouring founders far apart.
-  const familyTag = id => ({ id, hue: (id * 0.6180339887498949) % 1 });
+  const familyTag = id => ({ id, name: familyName(id), hue: (id * 0.6180339887498949) % 1 });
 
   function largestFamilies(family) {
     const size = new Map();
@@ -1456,17 +1732,22 @@
   }
 
   // Per-genome means over the lives. A creature that falls keeps the metres it has made.
-  function score(cfg, out, nGenomes, nLives) {
-    const s = { fitness: [], upright: [], dist: [], rate: [] };
+  function score(cfg, out, nGenomes, nLives, rules) {
+    const s = { fitness: [], upright: [], dist: [], rate: [], falls: [], slip: [] };
     for (let g = 0; g < nGenomes; g++) {
-      let seconds = 0, metres = 0, spikes = 0, cost = 0;
+      let seconds = 0, metres = 0, spikes = 0, falls = 0, slip = 0, costs = 0;
       for (let i = g * nLives * STRIDE; i < (g + 1) * nLives * STRIDE; i += STRIDE) {
         seconds += out[i];
         metres += out[i + 1];
         spikes += out[i + 2];
-        cost += out[i + 3];
+        falls += out[i + 4];
+        slip += out[i + 5];
+        const cost = cfg.thrift * out[i + 3] + cfg.slipCost * out[i + 5] + cfg.jerkCost * out[i + 6] + cfg.shakeCost * out[i + 7];
+        costs += Math.min(cost, Math.max(out[i + 1], 0) / 2);
       }
-      s.fitness.push((metres - cfg.thrift * cost) / nLives);
+      s.fitness.push((metres - costs - cfg.fallCost[rules.pushes > 0 ? 1 : 0] * falls) / nLives);
+      s.falls.push(falls / nLives);
+      s.slip.push(slip / nLives);
       s.upright.push(seconds / nLives);
       s.dist.push(metres / nLives);
       s.rate.push(spikes / (seconds * (cfg.nHidden + cfg.nMotor * cfg.motorPool)));
@@ -1477,7 +1758,8 @@
   const mean = a => a.reduce((sum, v) => sum + v, 0) / a.length;
 
   class BodyTrainer {
-    constructor({ body: key, from = "random", seed = Math.random() * 2 ** 32, spikeCost, pop, workers, assist, pushes } = {}) {
+    constructor({ body: key, from = "random", seed = Math.random() * 2 ** 32, spikeCost, pop, mutation, workers, assist, pushes,
+                  terrain, lifeTime } = {}) {
       this.body = key || from?.body || "dog";
       this.cfg = body(this.body);
       this.running = false;
@@ -1490,8 +1772,9 @@
       this.run = 0;         // changes on every start and pause
       if (from && typeof from === "object" && from.genomes !== undefined) this.restore(from);
       else {
-        const origin = typeof from === "string" && from !== "random" ? brainsOf(this.body)[from] : from;
+        const origin = typeof from === "string" && from !== "random" ? startsOf(this.body)[from] : from;
         if (!origin) throw new Error(`unknown brain: ${from}`);
+        this.cfg = shaped(this.cfg, origin);
         if (origin !== "random") fromBrain(this.cfg, origin); // fail now, not in the first generation
         this.origin = origin;
         this.seed = seed >>> 0;
@@ -1504,14 +1787,28 @@
         this.best = null;    // the champion with the best test: { generation, brain, dist, upright, value }
         this.pending = [];   // champions waiting for their test: { generation, brain, rules }
         this.spikeCost = this.cfg.spikeCost;
-        this.assist = origin.assist ?? this.cfg.startAssist; // sideways support, 0..1
-        this.pushes = 0; // strength of the random pushes, 0..1
-        this.pop = 120;
+        this.assist = origin === "random" ? this.cfg.startAssist : origin.assist || 0; // sideways support, 0..1
+        this.kicks = this.cfg.heritage.trained ? KICKS_TRAINED : 0; // strength of the kicks in training, as in BodySim.kick
+        this.ownKicks = true;   // whether they grow by themselves; setting pushes ends that
+        this.mutation = 1;      // factor on the number of genes that change
+        this.terrain = 0;       // bumps, 0..1
+        this.lifeTime = this.cfg.maxTime;
+        this.events = [];       // the chronicle: { generation, text }
+        this.pop = this.cfg.nHidden > 100 ? 40 : 120; // large brains take longer
       }
       if (spikeCost !== undefined) this.spikeCost = spikeCost;
       if (pop !== undefined) this.pop = pop;
       if (assist !== undefined) this.assist = assist;
       if (pushes !== undefined) this.pushes = pushes;
+      if (mutation !== undefined) this.mutation = mutation;
+      if (terrain !== undefined) this.terrain = terrain;
+      if (lifeTime !== undefined) this.lifeTime = lifeTime;
+    }
+
+    get pushes() { return this.kicks; }
+    set pushes(strength) { // null: let the lessons decide
+      this.ownKicks = strength === null || strength === undefined;
+      if (!this.ownKicks) this.kicks = Math.min(Math.max(Number(strength) || 0, 0), 1);
     }
 
     start() {
@@ -1553,20 +1850,22 @@
     evolve() {
       const { cfg } = this, t0 = performance.now(), generation = this.generation + 1;
       const spikeCost = Math.max(Number(this.spikeCost) || 0, 0);
-      const pop = Math.min(Math.max(Math.round(Number(this.pop)) || 120, POP_MIN), POP_MAX);
-      const rules = { spikeCost, assist: this.assist, pushes: this.pushes }, nLives = this.pushes > 0 ? 4 : 2;
+      const pop = Math.min(Math.max(Math.round(Number(this.pop)) || 40, POP_MIN), POP_MAX);
+      const within = (x, low, high, usual) => (Number.isFinite(Number(x)) ? Math.min(Math.max(Number(x), low), high) : usual);
+      const rules = this.rules(spikeCost, within(this.terrain, 0, 1, 0), within(this.lifeTime, 4, 60, cfg.maxTime));
+      const nLives = rules.pushes > 0 ? LIVES_KICKED : LIVES;
       const rng = new Random(this.rng.state);
-      const next = this.parents ? breed(cfg, rng, this.parents, pop)
+      const next = this.parents ? breed(cfg, rng, this.parents, pop, within(this.mutation, 0.1, 8, 1))
         : firstPopulation(cfg, rng, this.origin, pop);
       this.job = this.pool.submit({
         genomes: next.genomes, nGenomes: pop, rules, seeds: trainSeeds(this.seed, generation, nLives),
         done: out => {
           this.job = null;
-          const s = score(cfg, out, pop, nLives);
+          const s = score(cfg, out, pop, nLives, rules);
           const best = s.fitness.indexOf(Math.max(...s.fitness));
           this.generation = generation;
           this.rng = rng;
-          this.parents = { ...next, fitness: s.fitness };
+          this.parents = { ...next, fitness: s.fitness, dist: s.dist, upright: s.upright };
           const champion = toBrain(cfg, next.genomes, best,
                                    { label: `Generation ${generation}`, generation, assist: rules.assist });
           champion.family = familyTag(next.family[best]);
@@ -1574,28 +1873,72 @@
           const info = {
             generation, fitMax: s.fitness[best], fitMean: mean(s.fitness), rateMean: mean(s.rate),
             uprightMean: mean(s.upright), uprightBest: s.upright[best],
-            distMean: mean(s.dist), distBest: s.dist[best], assist: rules.assist, pushes: rules.pushes, familyCount, ms: performance.now() - t0,
+            distMean: mean(s.dist), distBest: s.dist[best], assist: rules.assist, pushes: rules.kicks, familyCount, ms: performance.now() - t0,
           };
           this.record(info);
-          this.advance([...s.dist].sort((a, b) => b - a)[Math.floor(pop / 10)]);
+          this.chronicle(info, families, s.falls[best]);
+          const tenth = Array.from(s.fitness.keys()).sort((a, b) => s.fitness[b] - s.fitness[a]).slice(0, Math.ceil(pop / 10));
+          this.advance(mean(tenth.map(g => s.dist[g])), mean(tenth.map(g => s.falls[g])));
           if (this.isTested(generation) || this.isMilestone(generation)) {
             this.pending.push({ generation, brain: champion, rules });
             this.testNext();
           }
           const { run } = this;
-          this.emit("onGeneration", { ...info, families, champion });
+          this.emit("onGeneration", { ...info, families, champion, top: this.crowd(5, false), events: [...this.events] });
           if (this.run === run) this.evolve();
         },
       });
     }
 
-    // The lessons follow how well the generation did.
-    advance(dist) {
-      const step = ([low, high]) => (dist > high ? LESSON_STEP : dist < low ? -LESSON_STEP : 0);
-      const clamp = x => Math.min(Math.max(Math.round(x * 100) / 100, 0), 1);
-      if (this.pushes > 0 || (this.assist === 0 && dist > PUSH_LESSON[1])) {
-        this.pushes = clamp(this.pushes + step(PUSH_LESSON));
-      } else if (this.cfg.startAssist > 0) this.assist = clamp(this.assist - step(SUPPORT_LESSON));
+    // The conditions of a life in training. env.pushes 3 makes kicks of up to BodySim.kick strength 1.
+    rules(spikeCost, terrain, lifeTime) {
+      return { spikeCost, assist: this.assist, kicks: this.kicks, pushes: 3 * this.kicks, pushGap: KICK_GAP, terrain, lifeTime,
+               tumble: Math.min(this.kicks / KICK_TOP, 1) };
+    }
+
+    // The lessons follow how far the best tenth of the generation walked and how often it fell.
+    advance(dist, falls) {
+      const round = x => Math.round(x * 100) / 100;
+      if (this.kicks === 0 && this.assist > 0) {
+        const step = dist > SUPPORT_LESSON[1] ? -SUPPORT_STEP : dist < SUPPORT_LESSON[0] ? SUPPORT_STEP : 0;
+        this.assist = round(Math.min(Math.max(this.assist + step, 0), this.cfg.startAssist || 1));
+      } else if (this.ownKicks && this.kicks === 0) {
+        if (dist > KICKS_FROM) this.kicks = KICK_FIRST;
+      } else if (this.ownKicks) {
+        const step = falls < KICK_LESSON[0] ? KICK_STEP : falls > KICK_LESSON[1] ? -KICK_STEP : 0;
+        this.kicks = round(Math.min(Math.max(this.kicks + step, KICK_FIRST), KICK_TOP));
+      }
+    }
+
+    // What happened for the first time.
+    chronicle({ generation, distBest, pushes }, families, falls) {
+      const once = (key, text) => {
+        if (this.events.some(e => e.key === key)) return;
+        this.events.push({ generation, key, text });
+      };
+      if (distBest >= 1) once("1 m", "The first metre");
+      if (distBest >= 10) once("10 m", "The first 10 metres");
+      if (pushes >= 0.5 && falls === 0) once("kick", "The best brain stays up under hard kicks");
+      const lead = families[0], record = Math.max(0, ...this.events.map(e => e.metres || 0));
+      if (lead.share > 0.5) once(`family ${lead.id}`, `The family ${lead.name} takes over`);
+      if (distBest > Math.max(record * 1.25, 2)) {
+        this.events.push({ generation, key: `record ${generation}`, metres: distBest, text: `A new record: ${distBest.toFixed(1)} m` });
+      }
+    }
+
+    // The best n of the last generation: { name, family, dist, upright, brain }.
+    crowd(n = 5, brains = true) {
+      if (!this.parents) return [];
+      const { fitness, genomes, family, dist, upright } = this.parents;
+      return Array.from(fitness.keys()).sort((a, b) => fitness[b] - fitness[a]).slice(0, n).map((g, rank) => {
+        const tag = familyTag(family[g]);
+        const one = { name: `${tag.name} ${rank + 1}`, family: tag, dist: dist[g], upright: upright[g] };
+        if (brains) {
+          one.brain = toBrain(this.cfg, genomes, g, { label: one.name, generation: this.generation, assist: this.assist });
+          one.brain.family = tag;
+        }
+        return one;
+      });
     }
 
     // Long runs keep the recent past in full and every other entry of the older half.
@@ -1620,14 +1963,14 @@
         done: out => {
           this.testing = false;
           this.pending.shift();
-          const s = score(cfg, out, 1, N_TEST), upright = s.upright[0], dist = s.dist[0];
+          const s = score(cfg, out, 1, N_TEST, rules), upright = s.upright[0], dist = s.dist[0];
           const error = (at, m) => {
             let sum = 0;
             for (let i = at; i < out.length; i += STRIDE) sum += (out[i] - m) ** 2;
             return Math.sqrt(sum / (N_TEST - 1) / N_TEST);
           };
           // metres without support, and under pushes, count for more
-          const value = dist * (rules.assist > 0 ? (1 - rules.assist) / 2 : 1) * (1 + 0.5 * rules.pushes);
+          const value = (dist - cfg.fallCost[1] * s.falls[0]) * (rules.assist > 0 ? (1 - rules.assist) / 2 : 1) * (1 + rules.pushes / 2);
           const result = { generation, brain, dist, upright, value };
           if (this.isMilestone(generation)) this.addMilestone(result);
           const tested = this.isTested(generation);
@@ -1635,7 +1978,7 @@
           this.testNext();
           if (tested) {
             this.emit("onTest", { generation, dist, distSe: error(1, dist), upright, uprightSe: error(0, upright),
-                                  rate: s.rate[0], assist: rules.assist, pushes: rules.pushes, brain });
+                                  rate: s.rate[0], falls: s.falls[0], slip: s.slip[0], assist: rules.assist, pushes: rules.kicks, brain });
           }
         },
       });
@@ -1653,10 +1996,12 @@
     save() {
       const { parents } = this;
       return {
-        version: 2, body: this.body, assist: this.assist, pushes: this.pushes, origin: this.origin, seed: this.seed, spikeCost: this.spikeCost,
+        version: 2, body: this.body, assist: this.assist, kicks: this.kicks, ownKicks: this.ownKicks,
+        mutation: this.mutation, terrain: this.terrain, lifeTime: this.lifeTime, events: this.events.map(e => ({ ...e })), origin: this.origin, seed: this.seed, spikeCost: this.spikeCost,
         pop: this.pop, generation: this.generation, rng: Array.from(this.rng.state),
         genomes: parents && toBase64(parents.genomes), sigma: parents && Array.from(parents.sigma),
-        fitness: parents && [...parents.fitness], families: parents && [...parents.family],
+        fitness: parents && [...parents.fitness], dist: parents && [...parents.dist],
+        upright: parents && [...parents.upright], families: parents && [...parents.family],
         best: this.best && { ...this.best },
         history: this.history.map(h => ({ ...h })), milestones: this.milestones.map(m => ({ ...m })),
         milestoneStep: this.milestoneStep, pending: this.pending.map(p => ({ ...p })),
@@ -1664,7 +2009,8 @@
     }
 
     restore(saved) {
-      const { origin, seed, spikeCost, pop, generation, milestoneStep, assist, pushes } = saved, { size } = layoutOf(this.cfg);
+      this.cfg = shaped(this.cfg, saved.origin);
+      const { origin, seed, spikeCost, pop, generation, milestoneStep, assist } = saved, { size } = layoutOf(this.cfg);
       if (saved.body !== this.body) {
         throw new Error(`this saved training run is for the body ${saved.body || "of an older version"}, not ${this.body}`);
       }
@@ -1675,10 +2021,13 @@
             || saved.families.length !== n))) {
         throw new Error("this saved training run cannot be read");
       }
-      Object.assign(this, { origin, seed, spikeCost, pop, generation, milestoneStep, assist, pushes });
+      Object.assign(this, { origin, seed, spikeCost, pop, generation, milestoneStep, assist });
+      const { kicks = saved.pushes || 0, ownKicks = true, mutation = 1, terrain = 0, lifeTime = this.cfg.maxTime } = saved;
+      Object.assign(this, { kicks, ownKicks, mutation, terrain, lifeTime, events: (saved.events || []).map(e => ({ ...e })) });
       this.rng = new Random(saved.rng);
       this.parents = n ? { genomes, sigma: Float32Array.from(saved.sigma), family: [...saved.families],
-                           fitness: [...saved.fitness] } : null;
+                           fitness: [...saved.fitness], dist: [...(saved.dist || saved.fitness)],
+                           upright: [...(saved.upright || saved.fitness)] } : null;
       this.best = saved.best && { ...saved.best };
       this.history = saved.history.map(h => ({ ...h }));
       this.milestones = saved.milestones.map(m => ({ ...m }));
@@ -1704,9 +2053,20 @@
 
   const DEFAULT_BODY = "dog";
 
+  // Settings of the world that the page can offer as sliders; value is the neutral one.
+  const SETTINGS = [
+    { key: "terrain", label: "Bumps", min: 0, max: 1, step: 0.05, value: 0, unit: "" },
+    { key: "friction", label: "Grip", min: 0.1, max: 1.5, step: 0.05, value: 1, unit: "x" },
+    { key: "load", label: "Load on the back", min: 0, max: 20, step: 1, value: 0, unit: "kg" },
+    { key: "wind", label: "Side wind", min: -80, max: 80, step: 5, value: 0, unit: "N" },
+    { key: "strength", label: "Muscle strength", min: 0.5, max: 1.5, step: 0.05, value: 1, unit: "x" },
+    { key: "sag", label: "Slow nerves", min: 0, max: 0.2, step: 0.01, value: 0, unit: "s" },
+  ];
+
   class BodySim {
     static cfg = bodies[DEFAULT_BODY];
     static world = world;
+    static settings = SETTINGS;
 
     // The bodies in display order.
     static get bodies() {
@@ -1723,6 +2083,8 @@
       this.pushes = pushes;
       this.throttle = "normal";
       this.assist = 0;
+      this.autoGetUp = true; // for brains that can get up by themselves
+      for (const { key: name, value } of SETTINGS) this[name] = value;
       this.command = { speed: COMMON.lessonSpeed, turn: 0, skill: "move" }; // for bodies that take orders
       this.setBody(key || brain?.body || DEFAULT_BODY, brain);
     }
@@ -1750,11 +2112,14 @@
       const { body: cfg } = this, named = typeof brain === "string", found = named ? brainsOf(cfg.key)[brain] : brain;
       if (named && !found) throw new Error(`unknown brain for ${cfg.key}: ${brain}`);
       if (found?.body && found.body !== cfg.key) throw new Error(`this brain belongs to the body ${found.body}`);
-      if (found) loadBrain(this.engine, cfg, found);
+      if (found) loadBrains(this.engine, cfg, found);
+      else this.engine.forget();
       this.brainKey = named ? brain : null;
       this.silent = !found;
       this.assist = found?.assist || 0;
-      this.skills = found?.skills || [];
+      this.canGetUp = !!found?.getup;
+      this.skills = [...(found?.skills || [])].filter(s => s !== "getup");
+      if (this.canGetUp) this.skills.push("getup");
       this.commandRange = found?.commandRange || { speed: [0, 0], turn: [0, 0] };
       const nHidden = found?.nHidden || cfg.nHidden, motorPool = found?.motorPool || 1;
       this.cfg = { ...cfg, nHidden, motorPool, nMotor: cfg.motorNames.length * motorPool,
@@ -1764,11 +2129,15 @@
     // Without an argument, repeat the same life.
     reset(seed = this.seed) {
       this.seed = seed >>> 0;
+      this.applyWorld();
       this.engine.setFloor(this.floorTilt);
       this.engine.reset(this.seed);
       this.frame = null;
       this.publish();
     }
+
+    // Height of the ground, for drawing it.
+    heightAt(x, z) { return this.engine.heightAt(x, z); }
 
     // Poke a part: impulse in N s at a point of the world.
     push(part, point, impulse) { this.engine.push(this.body.parts[part].link, point, impulse); }
@@ -1779,10 +2148,30 @@
       this.engine.shove(x * n, y * n, z * n);
     }
 
+    // Start getting up now; without effect while standing.
+    getUp() { if (this.canGetUp && this.engine.life.fell) this.engine.env.getUp = true; }
+
     flip() { if (this.skills.includes("flip")) this.command.skill = "flip"; }
 
+    // Settings of the page, held within their limits.
+    applyWorld() {
+      const { env, setCargo } = this.engine, x = {};
+      for (const { key, min, max, value } of SETTINGS) {
+        const v = Number(this[key]);
+        x[key] = Number.isFinite(v) ? Math.min(Math.max(v, min), max) : value;
+      }
+      env.terrain = x.terrain;
+      env.friction = this.body.friction * x.friction;
+      env.wind = x.wind;
+      env.strength = x.strength;
+      env.sag = x.sag;
+      setCargo(x.load);
+    }
+
     step() {
-      const e = this.engine, { env, life, net } = e, { command, body: cfg } = this;
+      const e = this.engine, { env, life } = e, { command, body: cfg } = this;
+      this.applyWorld();
+      env.autoGetUp = this.autoGetUp;
       env.spikeCost = Math.max(Number(this.spikeCost) || 0, 0);
       env.gravity = this.gravity;
       env.pushes = this.pushes ? 1 : 0;
@@ -1793,20 +2182,37 @@
       env.flip = command.skill === "flip" ? 1 : 0;
       const turn = this.floorTilt - env.tilt; // the floor cannot jump
       if (turn) e.setFloor(env.tilt + Math.min(Math.max(turn, -0.01), 0.01));
-      const wasUp = !life.fell, thinks = wasUp && !this.silent;
+      const wasUp = !life.fell;
       e.tick(this.silent);
+      const thinks = (wasUp || life.rising) && !this.silent, { net } = e;
       this.publish();
-      const { T, dtTick } = cfg, copy = (a, n, Kind) => (thinks ? a.slice() : new Kind(T * n));
+      const { T, dtTick } = cfg, blank = (n, Kind) => new Kind(T * n);
+      // the second brain may have other numbers of neurons: show what fits the rows
+      const copy = (a, n, Kind) => {
+        if (!thinks) return blank(n, Kind);
+        const m = a.length / T, out = blank(n, Kind);
+        if (m === n) return a.slice();
+        for (let t = 0; t < T; t++) out.set(a.subarray(t * m, t * m + Math.min(m, n)), t * n);
+        return out;
+      };
       this.frame = {
         inSpk: copy(e.inSpk, cfg.nIn, Uint8Array),
         hidSpk: copy(net.hidSpk, this.cfg.nHidden, Uint8Array), hidV: copy(net.hidV, this.cfg.nHidden, Float32Array),
         motSpk: copy(net.motSpk, this.cfg.nMotor, Uint8Array),
-        rate: thinks ? life.tickSpikes / ((this.cfg.nHidden + this.cfg.nMotor) * dtTick) : 0,
-        cost: wasUp ? { base: life.base, spikes: life.spikeCost, effort: life.effort } : { base: 0, spikes: 0, effort: 0 },
+        rate: thinks ? life.tickSpikes / ((net.H + net.M) * dtTick) : 0,
+        cost: wasUp || this.canGetUp ? { base: life.base, spikes: life.spikeCost, effort: life.effort } : { base: 0, spikes: 0, effort: 0 },
         fell: wasUp && life.fell,
         push: life.pushed ? { part: this.kickPart, point: [...e.push0.point], impulse: [...e.push0.impulse] } : null,
       };
       return this.frame;
+    }
+
+    // Within 3 s after a kick, while the body leans, rolls or drifts sideways a lot.
+    recovering() {
+      const { life, vel, rot } = this.engine, ahead = Math.hypot(rot[0], rot[6]) || 1;
+      if (life.fell || life.time - life.kickTime > 3) return false;
+      const roll = (vel[0] * rot[0] + vel[2] * rot[6]) / ahead, side = (vel[5] * rot[0] - vel[3] * rot[6]) / ahead;
+      return life.tilt > 0.3 || Math.abs(roll) > 1.5 || Math.abs(side) > 0.4;
     }
 
     // Copy the engine's state into the objects that the page reads.
@@ -1853,9 +2259,11 @@
       this.floor.tilt = env.tilt;
       this.floor.point[0] = base[0];
       this.floor.point[1] = (env.level - base[0] * env.nx) / env.ny;
-      Object.assign(this.state, { time: life.time, alive: !life.fell, cause: life.fell ? "fell" : null,
+      Object.assign(this.state, { time: life.time, alive: !life.fell || this.canGetUp,
+                                  cause: life.fell && !this.canGetUp ? "fell" : null, down: life.fell, falls: life.falls,
+                                  getUps: life.getUps, longest: life.longest,
                                   distance: life.distance, spikes: life.spikes, tilt: life.tilt,
-                                  kicksSurvived: life.kicks, skill: this.command.skill });
+                                  kicksSurvived: life.kicks, recovering: this.recovering(), skill: life.rising ? "getup" : this.command?.skill || "move" });
     }
   }
 

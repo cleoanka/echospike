@@ -36,7 +36,18 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures, spikes and muscle effort are paid for in the fitness, which rewards distance. Kick the creature, tilt the floor, change gravity, or evolve your own.
 
-**The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait (footfall rhythm, upright trunk, arm swing), but no recorded motion was used. Over 24 unseen runs of 15 s at 1.2 m/s it fell 0 times; one 40% kick brought it down in 13 of 24, one 80% kick in 21.
+**The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (3 m/s), steer it, and kick it.
+
+| Human, 104 unseen runs each | Still up 5 s after the kick |
+|---|---:|
+| Walking 1.2 m/s, 40% kick | 98% |
+| Walking 1.2 m/s, 80% kick | 81% |
+| Running 2.5 m/s, 80% kick | 100% |
+| Running 2.5 m/s, 100% kick (1.2 m/s of sudden speed) | 91% |
+
+Left alone it did not fall in 624 runs of 20 s between 0.5 and 3 m/s. With its senses cut it falls at once.
+
+<img src="assets/live_kick.png" width="100%" alt="A sideways kick while walking: the arms fly out, the legs cross, and a wide step catches the fall">
 
 <img src="assets/live_human.png" width="100%" alt="Four moments of the human walking: heel lifts, leg swings, arms swing against the legs">
 
@@ -49,7 +60,7 @@ Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Ti
 | Raptor, senses cut | 0.0 m | 32 |
 | Raptor, one strong kick (80%) | 9.0 m | 28 |
 
-This part is young. The dog still falls in about a third of its lives, and neither creature withstands strong kicks yet. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
+This part is young. The dog still falls in about a third of its lives, and neither of the two evolved creatures withstands strong kicks yet. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
 
 ## Why metabolic SNNs?
 
