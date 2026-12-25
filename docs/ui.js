@@ -1450,7 +1450,8 @@
   let mode = "sonar";
 
   function setMode() {
-    const next = ["#walk", "#balance"].includes(location.hash) && modes.walk ? "walk" : "sonar"; // #balance is an old name
+    const asked = location.hash === "#balance" ? "walk" : location.hash.slice(1); // #balance is an old name
+    const next = Object.hasOwn(modes, asked) ? asked : "sonar";
     if (next !== mode) {
       const paused = modes[mode].leave();
       for (const link of document.querySelectorAll(".modes a")) {
@@ -1462,6 +1463,7 @@
     }
     $("app").hidden = mode !== "sonar";
     $("walk-mode").hidden = mode !== "walk";
+    $("play-mode").hidden = mode !== "play";
     for (const text of document.querySelectorAll("[data-for]")) text.hidden = text.dataset.for !== mode;
     for (const link of document.querySelectorAll(".modes a")) {
       if (link.dataset.mode === mode) link.setAttribute("aria-current", "page");
@@ -1478,7 +1480,7 @@
     requestAnimationFrame(tick);
   }
 
-  // What ui-body.js shares with this file
+  // What ui-body.js and ui-play.js share with this file
   window.EchoUI = {
     $, clamp, sum, count, reduced, makeCanvas, fitCanvas, familyColour, drawChart, onSecondClick,
     colours: { hidden: HIDDEN, motor: MOTOR, food: FOOD, font: FONT },

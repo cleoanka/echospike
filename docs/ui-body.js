@@ -13,6 +13,7 @@
   const FULL_DRAG = 180;                            // pixels for the strongest kick
   const KICK_SPEED = 1.2;                           // m/s that the strongest kick gives the whole body
   const PAN = 3;                                    // m/s the view moves along while a held body is pulled over its edge
+  const HEADROOM = 75;                              // pixels kept free above a body that is lifted
   const FLIPPING = { slowing: "slowing down to flip", ready: "getting ready to flip", air: "in the air", landing: "landing", landed: "landed", failed: "missed the landing" };
   const WALK_FROM = 0.2, RUN_FROM = 2.2;            // m/s
   const SCALE = 12;                                 // power that fills the bar
@@ -405,7 +406,7 @@
         camera.call(view, dt);
         view.com = com;
       };
-      this.grip = { x, y, still, point: hit.point, normal: [...view.cam.f] };
+      this.grip = { x, y, opened: 1, still, point: hit.point, normal: [...view.cam.f] };
       this.canvas.classList.add("holding");
     }
 
@@ -429,6 +430,7 @@
       }
       const { eye, r, u, f, aspect } = view.cam, away = sim.held.point.map((v, i) => v - eye[i]), deep = dot(away, f) * Math.tan(0.28);
       const x = (dot(away, r) / deep / aspect + 1) / 2 * box.width, y = (1 - dot(away, u) / deep) / 2 * box.height;
+      if (dt > 0) this.makeRoom(dt, box.height, y);
       const ends = { x1: x, y1: y, x2: grip.x - box.left, y2: grip.y - box.top };
       for (const [name, value] of Object.entries(ends)) aim.querySelector("line").setAttribute(name, value);
       aim.querySelector("circle").setAttribute("cx", x);
@@ -436,8 +438,24 @@
       aim.toggleAttribute("hidden", false);
     }
 
+    // Lifted high, the picture opens until the head is below the switches again. hand: height of the hand on the screen.
+    makeRoom(dt, height, hand) {
+      const { grip, view, sim } = this, { eye, u, f } = view.cam, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const top = Math.min(...sim.parts.map(({ pos }) => {
+        const away = pos.map((v, i) => v - eye[i]);
+        return (1 - dot(away, u) / dot(away, f) / Math.tan(0.28)) / 2 * height;
+      }));
+      const over = (hand - top) * view.zoomTo / view.zoomNow;   // once the zoom that is under way has ended
+      if (hand - over >= HEADROOM || over <= 0) return;
+      const wanted = clamp((hand - HEADROOM) / over, 0.5, 1), step = Math.max(1 - (1 - wanted) * Math.min(4 * dt, 1), 0.4 / grip.opened);
+      if (step >= 1) return;
+      grip.opened *= step;
+      view.zoom(step);
+    }
+
     drop() {
       if (!this.grip) return;
+      this.view.zoom(1 / this.grip.opened);
       this.grip = null;
       this.sim.letGo();
       const { view } = this;
@@ -919,7 +937,7 @@
   // One sentence about the creature and where its brain comes from
   function refreshBlurb() {
     const story = lanes.length > 1 ? `Left brain: ${origin(lanes[0])}. Right brain: ${origin(lanes[1])}.`
-      : `Its brain has ${count(lanes[0].cfg.nHidden + lanes[0].cfg.nMotor)} spiking neurons, ${origin(lanes[0])}.`;
+      : `Its brain has ${count(lanes[0].cfg.nHidden + lanes[0].cfg.nMotor)} spiking neurons (${lanes[0].cfg.nHidden} inner), ${origin(lanes[0])}.`;
     $("blurb").textContent = `${creature.blurb} ${story}`;
   }
 

@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0d1117">
-<meta name="description" content="Watch evolved spiking neural networks look for food by sonar or walk on jointed legs, change their world, and train your own.">
+<meta name="description" content="Watch evolved spiking neural networks look for food by sonar or walk on jointed legs, steer them yourself, change their world, and train your own.">
 <title>echospike live</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Ccircle cx='10' cy='16' r='4' fill='%23f4f1ff'/%3E%3Cpath d='M17 9a10 10 0 0 1 0 14M22 5a16 16 0 0 1 0 22' fill='none' stroke='%2338c6ff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 
@@ -17,10 +17,13 @@
   <nav class="modes" aria-label="Mode">
     <a href="#sonar" data-mode="sonar">Sonar<small></small></a>
     <a href="#walk" data-mode="walk">Walk<small></small></a>
+    <a href="#play" data-mode="play">Play<small></small></a>
   </nav>
   <p data-for="sonar">This blind creature looks for food by sonar. Its brain is 36 spiking neurons, and every spike costs energy.</p>
   <div class="seg creatures" role="group" aria-label="Creature" id="b-creatures" data-for="walk" hidden></div>
   <p class="blurb" id="b-blurb" data-for="walk" hidden></p>
+  <div class="seg creatures" role="group" aria-label="Creature" id="p-creatures" data-for="play" hidden></div>
+  <p class="blurb" id="p-blurb" data-for="play" hidden></p>
   <a href="https://github.com/cleoanka/echospike">Code and results on GitHub</a>
 </header>
 
@@ -397,6 +400,46 @@
   </article>
 </template>
 
+<main id="play-mode" class="play" hidden>
+  <canvas id="p-stage" tabindex="0" role="application" aria-label="The creature you steer, seen from behind. Hold W to walk."></canvas>
+  <p class="problem" id="p-problem" hidden></p>
+
+  <div class="gauge">
+    <p id="p-doing"></p>
+    <p class="metres"><span id="p-speed">0.0</span> <small>m/s</small></p>
+    <p class="hint">You ask for <b id="p-asked">0.0</b> m/s</p>
+    <p class="hint" id="p-falls"></p>
+    <p class="hint" id="p-flips"></p>
+  </div>
+
+  <div class="rise">
+    <span id="p-rise-name">Get up automatically</span>
+    <div class="seg" role="group" aria-labelledby="p-rise-name" id="p-rise">
+      <button type="button" data-value="off">Off</button>
+      <button type="button" data-value="on">On</button>
+    </div>
+  </div>
+
+  <p class="cue" id="p-cue" role="status"></p>
+
+  <div class="keys move" role="group" aria-label="Move">
+    <button type="button" class="key" data-hold="forward" aria-keyshortcuts="W"><kbd>W</kbd><span>Walk</span></button>
+    <button type="button" class="key" data-hold="left" aria-keyshortcuts="A"><kbd>A</kbd><span>Left</span></button>
+    <button type="button" class="key" data-hold="brake" aria-keyshortcuts="S"><kbd>S</kbd><span>Stop</span></button>
+    <button type="button" class="key" data-hold="right" aria-keyshortcuts="D"><kbd>D</kbd><span>Right</span></button>
+    <button type="button" class="key" data-hold="run" aria-keyshortcuts="Shift+W"><kbd>Shift</kbd><span>Hold with W to run</span></button>
+  </div>
+
+  <div class="keys act" role="group" aria-label="Actions">
+    <button type="button" class="key" data-tap="getUp" aria-keyshortcuts="G"><kbd>G</kbd><span>Get up</span></button>
+    <button type="button" class="key" data-tap="flip" aria-keyshortcuts="F"><kbd>F</kbd><span>Flip</span></button>
+    <button type="button" class="key" data-tap="kick" aria-keyshortcuts="K"><kbd>K</kbd><span>Kick yourself</span></button>
+    <button type="button" class="key" data-tap="restart" aria-keyshortcuts="R"><kbd>R</kbd><span>Restart</span></button>
+    <button type="button" class="key" data-tap="pause" aria-keyshortcuts="Space"><kbd>Space</kbd><span>Pause</span></button>
+    <button type="button" class="key" data-tap="leave" aria-keyshortcuts="Escape"><kbd>Esc</kbd><span>Back to Walk</span></button>
+  </div>
+</main>
+
 <template id="body-lane">
   <article class="lane">
     <div class="arena stage">
@@ -447,16 +490,18 @@
   </article>
 </template>
 
-<script src="brains.js?v=5"></script>
-<script src="sim.js?v=5"></script>
-<script src="train.js?v=5"></script>
-<script src="ui.js?v=5"></script>
-<script src="body-brains.js?v=5"></script>
-<script src="body.js?v=5"></script>
-<script src="view3d.js?v=5"></script>
-<script src="human-brain.js?v=5"></script>
-<script src="dog-brain.js?v=5"></script>
-<script src="raptor-brain.js?v=5"></script>
-<script src="ui-body.js?v=5"></script>
+<script src="brains.js?v=6"></script>
+<script src="sim.js?v=6"></script>
+<script src="train.js?v=6"></script>
+<script src="ui.js?v=6"></script>
+<script src="body-brains.js?v=6"></script>
+<script src="body.js?v=6"></script>
+<script src="view3d.js?v=6"></script>
+<script src="human-brain.js?v=6"></script>
+<script src="dog-brain.js?v=6"></script>
+<script src="raptor-brain.js?v=6"></script>
+<script src="ui-body.js?v=6"></script>
+<script src="play-scene.js?v=6"></script>
+<script src="ui-play.js?v=6"></script>
 </body>
 </html>
