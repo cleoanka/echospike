@@ -83,7 +83,7 @@ function evolve(name, options, generations) {
     t.onTest = i => {
       const last = t.history.at(-1);
       console.log(`${options.body} ${name} gen ${i.generation}  distance ${f(i.dist, 2)} ± ${f(i.distSe, 2)} m  `
-        + `upright ${f(i.upright)} s  rate ${f(i.rate)} Hz  support ${f(i.assist, 2)}  pushes ${f(i.pushes, 2)}  `
+        + `falls ${f(100 * i.falls, 0)}%  slip ${f(i.slip, 2)} m  rate ${f(i.rate)} Hz  support ${f(i.assist, 2)}  pushes ${f(i.pushes, 2)}  `
         + `(population: ${f(last.distMean, 2)} m, ${last.familyCount} families, ${f(last.ms / 1000)} s per generation)`);
       if (file && i.generation % 10 === 0) fs.writeFileSync(file, JSON.stringify(t.save()));
       if (rounds < generations) return;

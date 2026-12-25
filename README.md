@@ -41,10 +41,11 @@ Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Ti
 | Dog, 40 generations | 25.9 m | 10 |
 | Dog, senses cut | 3.3 m | 14 |
 | Dog, one strong kick (80%) | 7.4 m | 27 |
-| Raptor, 110 generations, with side support | 37.3 m | 4 |
-| Raptor, side support removed | 2.2 m | 32 |
+| Raptor, 245 generations | 30.5 m | 6 |
+| Raptor, senses cut | 0.0 m | 32 |
+| Raptor, one strong kick (80%) | 9.0 m | 28 |
 
-This part is young. The dog still falls in about a third of its lives, and the two-legged raptor needs a sideways support that the page shows and lets you switch off.
+This part is young. The dog still falls in about a third of its lives, and neither creature withstands strong kicks yet. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
 
 ## Why metabolic SNNs?
 

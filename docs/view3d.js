@@ -2,9 +2,9 @@
 (function () {
 'use strict';
 
-const MAX_PARTS = 40, MAX_JOINTS = 40, MAX_CONTACTS = 16, MAX_SPRITES = 200, MAX_SHAPES = 220;
+const MAX_PARTS = 40, MAX_JOINTS = 40, MAX_CONTACTS = 16, MAX_SPRITES = 320, MAX_SHAPES = 220;
 const FOV = 0.56, TAN = Math.tan(FOV / 2), SHADOW = 1536;
-const TRAIL_N = 150, TRAIL_LIFE = 3.6, ARROW_LIFE = 1.1, RIPPLE_LIFE = 1.3, PRINT_LIFE = 9, MAX_PRINTS = 70, RAIL_N = 13;
+const TRAIL_N = 150, TRAIL_LIFE = 3.6, ARROW_LIFE = 1.1, RIPPLE_LIFE = 0.85, PRINT_LIFE = 7, MAX_PRINTS = 90, RAIL_N = 13;
 const REF = 1.4;                                   // body height the constants below were tuned for
 const GLYPH_W = 64, GLYPH_H = 88, GLYPHS = '0123456789m';
 
@@ -618,7 +618,7 @@ class BodyView {
   }
 
   // Clears everything that depends on earlier frames; used when a run starts again.
-  forget() { this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.loads = []; this.weight = 0; this.down = 0; this.held = 0; this.rail = null; this.fall = 0; this.focus = null; this.lastTime = -1; this.arrows.length = 0; }
+  forget() { this.trail = []; this.ripples = []; this.touch = []; this.prints = []; this.loads = []; this.weight = 0; this.down = 0; this.held = 0; this.rail = null; this.fall = 0; this.focus = null; this.track = null; this.lastTime = -1; this.arrows.length = 0; }
 
   resize() {
     const c = this.canvas, d = Math.min(window.devicePixelRatio || 1, 2);
@@ -655,10 +655,11 @@ class BodyView {
     const { prev = null, accent = null } = opts, dim = clamp(opts.dim || 0, 0, 1), dt = clamp(opts.dt === undefined ? 1 / 60 : opts.dt, 0, 0.1);
     const st = sim.state || { time: 0, alive: true, tilt: 0 };
     const kind = (sim.bodyKey || '') + '/' + sim.parts.length;
-    if (kind !== this.kind || st.time < this.lastTime - 1e-6 || (this.focus && dist(this.focus, sim.com) > 3)) this.forget();
+    if (kind !== this.kind || st.time < this.lastTime - 1e-6 || (this.track && dist(this.track.com, sim.com) > 3)) this.forget();
+    const passed = this.lastTime < 0 ? 0 : st.time - this.lastTime;   // the body's own time, which may run faster than the clock
     this.lastTime = st.time; this.kind = kind;
     this.pose(sim, prev, opts.alpha === undefined ? 1 : clamp(opts.alpha, 0, 1));
-    this.animate(sim, st, dt);
+    this.animate(sim, st, dt, passed > 0 ? passed : dt);
     this.camera(dt);
     this.fill(dim, accent);
     this.render();
@@ -683,7 +684,7 @@ class BodyView {
     this.com = ok ? lerp3(prev.com, sim.com, a) : [...sim.com];
   }
 
-  animate(sim, st, dt) {
+  animate(sim, st, dt, passed) {
     // the floor turns about a point under the body; the grid keeps its place at that point
     const { tilt, point } = this.floor, F = [Math.cos(tilt), Math.sin(tilt), 0], N = [-Math.sin(tilt), Math.cos(tilt), 0];
     this.slide = this.focus ? this.slide + dot(point, this.F) - dot(point, F) : dot(point, [1, 0, 0]) - dot(point, F);
@@ -705,7 +706,7 @@ class BodyView {
 
     // contacts: one patch for every part that touches the floor; it glows and sends out ripples
     const patches = new Map(), total = (sim.contacts || []).reduce((a, c) => a + Math.max(c.force, 0), 0);
-    this.weight = this.weight ? mix(this.weight, total, ease(dt, 0.8)) : total;
+    this.weight = this.weight ? mix(this.weight, total, ease(passed, 0.5)) : total;
     for (const c of sim.contacts || []) {
       if (!(c.force > 0)) continue;
       const part = this.nearest(c.pos), p = patches.get(part);
@@ -715,20 +716,32 @@ class BodyView {
     for (const [part, p] of patches) {
       let t = this.touch.find(q => q.part === part);
       if (!t) { t = { part, pos: p.pos, glow: 0, idle: 0, gone: 9 }; this.touch.push(t); }
-      t.seen = true; t.pos = lerp3(t.pos, p.pos, ease(dt, 20)); t.goal = (1 - Math.exp(-3 * p.force / Math.max(this.weight, 1))) * (1 - 0.8 * this.down);
-      const landed = t.gone > 0.12;
-      if (landed || t.idle > 2.2) { if (landed) t.pos = p.pos; if (!this.ripples.some(r => r.age < 0.2 && dist(r.pos, t.pos) < 0.14 * S)) this.ripple(t.pos, landed ? 0.3 + 0.7 * t.goal : 0.3 * t.goal); t.idle = 0; }
-      // footprint: follows the foot while it stands, stays behind when it lifts
-      if (st.alive !== false && (LEG.has(this.parts[part].role) || !this.parts.some(q => LEG.has(q.role)))) {
-        const q = this.parts[part], ax = [0, 1, 2].map(k => { const e = [0, 0, 0]; e[k] = q.core[k] + q.r; const w = rotate(q.quat, e); return add(w, N, -dot(w, N)); }).sort((a, b) => Math.hypot(...b) - Math.hypot(...a));
-        const long = Math.max(Math.hypot(...ax[0]), 0.02 * S), side = cross(F, N);
-        if (landed || !t.print) { t.print = { age: 0 }; this.prints.push(t.print); if (this.prints.length > MAX_PRINTS) this.prints.shift(); }
-        const at = LEG.has(q.role) ? q.pos : t.pos;
-        Object.assign(t.print, { claw: this.body.clawed.has(part), pos: add(at, N, this.level - dot(at, N)), long: long * 1.25, wide: clamp(Math.hypot(...ax[1]) / long * 1.15, 0.3, 1), turn: Math.atan2(dot(ax[0], side), dot(ax[0], F)), power: Math.max(t.print.power || 0, t.goal), age: 0 });
+      t.goal = (1 - Math.exp(-2.2 * p.force / Math.max(this.weight, 1))) * (1 - 0.8 * this.down);
+      const q = this.parts[part], sole = LEG.has(q.role), long = Math.max(q.r + Math.max(...q.core), 0.02 * S);
+      // a new step: the foot was in the air, or it comes down somewhere else (at high speed the air time can fall between two frames)
+      const landed = t.gone > 0.07 || dist(p.pos, t.from) > 2.4 * long;
+      t.pos = landed ? p.pos : lerp3(t.pos, p.pos, ease(dt, 20)); t.seen = true;
+      if (landed) t.from = p.pos;
+      if (landed || t.idle > 2.2) {
+        t.wave = this.ripples.some(r => r.age < 0.2 && dist(r.pos, t.pos) < 0.14 * S) ? null : { pos: t.pos, power: 0, age: 0, soft: landed ? 1 : 0.35 };
+        if (t.wave) { this.ripples.push(t.wave); if (this.ripples.length > 24) this.ripples.shift(); }
+        t.idle = 0;
       }
-      t.gone = 0; t.idle += dt;
+      if (t.wave && t.wave.age < 0.15) t.wave.power = Math.max(t.wave.power, t.goal * t.wave.soft); // the ring is as strong as the impact
+      // footprint: stamped where the foot presses hardest, and left there
+      if (st.alive !== false && (sole || !this.parts.some(e => LEG.has(e.role)))) {
+        const again = t.print && t.print.at && t.print.age < 0.06 && dist(t.print.at, p.pos) < 1.2 * long;  // a foot that chatters leaves one print
+        if ((landed && !again) || !t.print) { t.print = { age: 0, power: 0 }; this.prints.push(t.print); if (this.prints.length > MAX_PRINTS) this.prints.shift(); }
+        if (t.goal > t.print.power) {
+          const ax = [0, 1, 2].map(k => { const e = [0, 0, 0]; e[k] = q.core[k] + q.r; const w = rotate(q.quat, e); return add(w, N, -dot(w, N)); }).sort((a, b) => Math.hypot(...b) - Math.hypot(...a));
+          if (dot(ax[0], F) < 0) ax[0] = ax[0].map(x => -x);
+          const at = sole ? q.pos : t.pos, side = cross(F, N);
+          Object.assign(t.print, { at: p.pos, claw: this.body.clawed.has(part), pos: add(at, N, this.level - dot(at, N)), long: long * 1.2, wide: clamp(Math.hypot(...ax[1]) / long * 1.15, 0.3, 1), turn: Math.atan2(dot(ax[0], side), dot(ax[0], F)), power: t.goal });
+        }
+      }
+      t.gone = 0; t.idle += passed;
     }
-    for (const t of this.touch) { if (!t.seen) { t.gone += dt; t.goal = 0; } t.glow = mix(t.glow, t.goal, ease(dt, t.goal > t.glow ? 22 : 7)); }
+    for (const t of this.touch) { if (!t.seen) { t.gone += passed; t.goal = 0; } t.glow = mix(t.glow, t.goal, ease(dt, t.goal > t.glow ? 40 : 9)); }
     this.touch = this.touch.filter(t => t.gone < 0.5).slice(-MAX_CONTACTS);
     for (const p of this.prints) p.age += dt / PRINT_LIFE;
     this.prints = this.prints.filter(p => p.age < 1);
@@ -753,34 +766,67 @@ class BodyView {
     return at;
   }
 
-  ripple(pos, power) { if (!this.reducedMotion) { this.ripples.push({ pos: [...pos], power, age: 0 }); if (this.ripples.length > 20) this.ripples.shift(); } }
-
   onAxis(p, pos) { const l = toLocal(p, pos); return add(p.pos, rotate(p.quat, l.map((x, i) => clamp(x, -p.core[i], p.core[i])))); }
 
+  // How far the drawn body reaches from its centre of mass: back, front, up, left, right.
+  reach() {
+    const { F, N } = this, side = cross(F, N), out = [0, 0, 0, 0, 0];
+    for (const p of [...this.parts, ...this.extras]) {
+      const l = p.core, x = rotate(p.quat, [l[0], 0, 0]), y = rotate(p.quat, [0, l[1], 0]), z = rotate(p.quat, [0, 0, l[2]]);
+      const half = a => Math.abs(dot(x, a)) + Math.abs(dot(y, a)) + Math.abs(dot(z, a)) + p.r, c = sub(p.pos, this.com);
+      const f = dot(c, F), s = dot(c, side), hf = half(F), hs = half(side);
+      out[0] = Math.max(out[0], hf - f); out[1] = Math.max(out[1], hf + f); out[2] = Math.max(out[2], dot(p.pos, N) - this.level + half(N));
+      out[3] = Math.max(out[3], hs - s); out[4] = Math.max(out[4], hs + s);
+    }
+    return out;
+  }
+
+  // Follows without lag by carrying the body's speed, and frames the space the gait really uses, with room ahead.
   camera(dt) {
-    const S = this.size, B = this.body, still = this.reducedMotion, x = this.com[0] + B.middle * (1 - 0.6 * this.down);
-    const ground = (this.level - x * this.N[0]) / this.N[1];
-    const want = [x, ground + mix(B.crown * 0.44, S * 0.2, this.down), this.com[2]];
-    if (!this.focus) this.focus = want;
-    const k = ease(dt, 7);
-    this.focus = [mix(this.focus[0], want[0], k), mix(this.focus[1], want[1], ease(dt, 3)), mix(this.focus[2], want[2], k)];
-    const o = still ? 1 : ease(dt, 13);
+    const S = this.size, { F, N, com } = this, side = cross(F, N), now = this.reach();
+    if (!this.track) this.track = { com: [...com], at: [...com], v: [0, 0, 0], reach: now };
+    const t = this.track;
+    if (dt > 0) {
+      const v = sub(com, t.com).map(x => x / dt);
+      t.v = lerp3(t.v, v, ease(dt, 3.5));
+      t.at = lerp3(add(t.at, t.v, dt), com, ease(dt, 4));
+      t.reach = t.reach.map((x, i) => mix(x, now[i], ease(dt, now[i] > x ? 9 : 0.6)));  // opens fast, closes slowly: no breathing with every step
+    }
+    t.com = [...com];
+    const [back, front, up, left, right] = t.reach, long = back + front, pace = clamp(dot(t.v, F) / (3 * long), -0.5, 1);
+    const o = this.reducedMotion ? 1 : ease(dt, 13);
     this.yaw = mix(this.yaw, this.yawTo, o); this.pitch = mix(this.pitch, this.pitchTo, o); this.zoomNow = mix(this.zoomNow, this.zoomTo, o);
     const aspect = this.canvas.width / this.canvas.height;
-const wide = B.length * 0.5 * Math.cos(0.52) + B.width * 0.25 + 0.2 * S;       // room for the whole length, tail included
-    const d = Math.max(B.crown * 0.74 / TAN, (B.crown * 0.55 + 0.1 * S) / TAN, wide / (TAN * aspect) + B.length * 0.25) / this.zoomNow;
-    const cp = Math.cos(this.pitch), dir = [Math.sin(this.yaw) * cp, Math.sin(this.pitch), Math.cos(this.yaw) * cp];
-    let eye = add(this.focus, dir, d);
-    const low = dot(eye, this.N) - this.level - 0.07 * S;
-    if (low < 0) eye = add(eye, this.N, -low);
-    const f = norm(sub(this.focus, eye)), [r, u] = basis(f);
-    this.cam = { eye, r, u, f, aspect, d };
+    const cp = Math.cos(this.pitch), dir = [Math.sin(this.yaw) * cp, Math.sin(this.pitch), Math.cos(this.yaw) * cp], [r, u] = basis(dir.map(x => -x));
+    // corners of the box to show, seen from the point on the floor under the centre of mass
+    const ahead = long * (0.16 + 0.22 * Math.max(pace, 0)), corners = [];
+    for (const x of [-back - 0.04 * S, front + ahead]) for (const y of [0, Math.max(up, 0.5 * S)]) for (const z of [-left, right])
+      corners.push(add(add(F.map(e => e * x), N, y), side, z + (y ? 0 : Math.sign(z) * 0.5 * this.scale)));       // the ruler and its numbers count too
+    // the smallest distance that shows them all, with the frame centred on what is seen
+    const tx = TAN * aspect * 0.94, ty = TAN * 0.88, span = (a, tan, d, c) => {
+      let lo = Infinity, hi = -Infinity;
+      for (const p of corners) { const q = sub(p, c), e = dot(q, a) / Math.max(d - dot(q, dir), 0.05); lo = Math.min(lo, e); hi = Math.max(hi, e); }
+      return [(lo + hi) / 2, (hi - lo) / 2 / tan];
+    };
+    let c = [0, 0, 0], d = 3 * long;
+    for (let i = 0; i < 12; i++) {
+      const [mx, kx] = span(r, tx, d, c), [my, ky] = span(u, ty, d, c);
+      c = add(add(c, r, mx * d), u, my * d); d *= mix(1, Math.max(kx, ky), 0.9);
+    }
+    d /= this.zoomNow;
+    const under = add(t.at, N, this.level - dot(t.at, N)), aim = add(under, c);
+    this.focus = add(under, N, up * 0.5);           // light and shadow stay with the body
+    let eye = add(aim, dir, d);
+    const low = dot(eye, N) - this.level - 0.07 * S;
+    if (low < 0) eye = add(eye, N, -low);
+    const f = norm(sub(aim, eye)), [cr, cu] = basis(f);
+    this.cam = { eye, r: cr, u: cu, f, aspect, d };
     // the ruler lies on the viewer's side of the path, on whole steps, and changes place only while it is invisible
-    const across = Math.cos(this.yaw), step = 0.5 * S, lane = this.rail ? this.rail.lane : 0, far = Math.abs(this.focus[2] - lane) > 0.75 * step, side = across > 0 ? 1 : -1;
-    if (!this.rail) this.rail = { lane: Math.round(this.focus[2] / step) * step, side, a: 1 };
-    const R = this.rail, move = far || side !== R.side;
+    const across = Math.cos(this.yaw), step = 0.5 * S, lane = this.rail ? this.rail.lane : 0, far = Math.abs(this.focus[2] - lane) > 0.75 * step, hand = across > 0 ? 1 : -1;
+    if (!this.rail) this.rail = { lane: Math.round(this.focus[2] / step) * step, side: hand, a: 1 };
+    const R = this.rail, move = far || hand !== R.side;
     R.a = clamp(R.a + (move ? -dt : dt) * 4, 0, 1);
-    if (move && R.a === 0) { R.lane = Math.round(this.focus[2] / step) * step; R.side = side; }
+    if (move && R.a === 0) { R.lane = Math.round(this.focus[2] / step) * step; R.side = hand; }
   }
 
   fill(dim, accent) {
@@ -789,7 +835,7 @@ const wide = B.length * 0.5 * Math.cos(0.52) + B.width * 0.25 + 0.2 * S;       /
     const proj = [1 / (TAN * aspect), 0, 0, 0, 0, 1 / TAN, 0, 0, 0, 0, -(z + n) / (z - n), -1, 0, 0, -2 * z * n / (z - n), 0];
     g.set(mul(proj, view(eye, r, u, f)), 0);
     // the light comes from above, over the camera's shoulder at the default view; it stays put when the camera orbits
-    const sun = norm([-0.55, 1.35, 0.62]), h = 0.62 * Math.hypot(this.body.height, this.body.length, this.body.width) + 0.15 * this.size, sf = sun.map(x => -x), [sr, su] = basis(sf);
+    const sun = norm([-0.55, 1.35, 0.62]), h = 0.8 * Math.hypot(this.body.height, this.body.length, this.body.width) + 0.15 * this.size, sf = sun.map(x => -x), [sr, su] = basis(sf);
     const texel = 2 * h / SHADOW, snap = a => Math.round(dot(this.focus, a) / texel) * texel;
     const c = add(add(sr.map(x => x * snap(sr)), su, snap(su)), sf, dot(this.focus, sf));
     const ortho = [1 / h, 0, 0, 0, 0, 1 / h, 0, 0, 0, 0, -1 / (2 * h), 0, 0, 0, 0, 1];
@@ -831,14 +877,15 @@ const wide = B.length * 0.5 * Math.cos(0.52) + B.width * 0.25 + 0.2 * S;       /
 
     const P = this.sprites; k = 0;
     const sprite = (pos, size, col, a, kind, t, turn = 0, wide = 1) => { if (k < MAX_SPRITES && a > 0.002) P.set([...pos, size, ...col.map(x => Math.pow(x, 1 / 2.2)), a, kind, t, turn, wide], 12 * k++); };
-    for (const p of this.prints) {
-      const a = 0.30 * p.power * Math.pow(1 - p.age, 1.5) * Math.min(1, 0.35 + p.age * 12) * (0.4 + 0.6 * lum), side = cross(this.F, N);
-      if (!p.claw) { sprite(p.pos, p.long, SKY, a, 3, 0, p.turn, p.wide); continue; }
+    this.prints.forEach((p, i) => {
+      if (!p.power) return;
+      const a = 0.42 * p.power * Math.min(1, (MAX_PRINTS - this.prints.length + i) / 12) * Math.pow(1 - p.age, 1.5) * Math.min(1, 0.35 + p.age * 12) * (0.4 + 0.6 * lum), side = cross(this.F, N);
+      if (!p.claw) { sprite(p.pos, p.long, SKY, a, 3, 0, p.turn, p.wide); return; }
       for (const k of [-1, 0, 1]) { const t = p.turn + k * 0.42; sprite(add(add(p.pos, this.F, (Math.cos(t) * 0.75 - Math.cos(p.turn) * 0.7) * p.long), side, (Math.sin(t) * 0.75 - Math.sin(p.turn) * 0.7) * p.long), p.long * 0.72, SKY, a, 3, 0, t, 0.24); }
-    }
+    });
     this.joints.forEach((j, i) => sprite(j.pos, 0.15 * S, YELLOW, 0.24 * Math.pow(this.loads[i], 1.5) * lum, 0, 0));
     for (const t of this.touch) sprite(t.pos, 0.24 * S, SKY, 0.20 * t.glow * lum, 2, 0);
-    for (const q of this.ripples) { const e = 1 - Math.pow(1 - q.age, 2.4); sprite(q.pos, 0.42 * S, SKY, 0.62 * q.power * Math.pow(1 - q.age, 1.7) * lum, 1, 0.12 + 0.8 * e); }
+    for (const q of this.ripples) { const e = this.reducedMotion ? 0.35 : 1 - Math.pow(1 - q.age, 2.4); sprite(q.pos, 0.32 * S, SKY, 0.75 * q.power * Math.pow(1 - q.age, 1.7) * lum, 1, 0.12 + 0.8 * e); }
     for (const a of this.arrows) sprite(a.point, (0.05 + 0.13 * a.age) * S, WHITE, 0.5 * Math.pow(1 - a.age, 3), 0, 0);
     this.nSprite = k;
 
@@ -899,7 +946,7 @@ const wide = B.length * 0.5 * Math.cos(0.52) + B.width * 0.25 + 0.2 * S;       /
     gl.uniform1i(u.uPass, 0); bodies();
     gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     u = use(this.pFloor); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tGlyph); gl.activeTexture(gl.TEXTURE0);
-    const { lane, side, a: seen } = this.rail; gl.uniform4f(u.uRail, lane + side * (this.body.half + 0.2 * this.scale), side, seen * (1 - 0.6 * this.down), 0.085 * this.scale);
+    const { lane, side, a: seen } = this.rail; gl.uniform4f(u.uRail, lane + side * (this.body.half + 0.3 * this.scale), side, seen * (1 - 0.6 * this.down), 0.085 * this.scale);
     gl.bindVertexArray(this.vEmpty); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     // light on top: trail, halos, ripples, push arrows

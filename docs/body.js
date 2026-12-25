@@ -963,6 +963,7 @@
       env.spikeCost = spikeCost;
       env.assist = assist;
       env.pushes = strength;
+      env.speed = cfg.commands ? cfg.lessonSpeed : 0;
       reset(seed);
       while (!life.fell && life.time < cfg.maxTime - 1e-9) tick(false);
       out[at] = life.time;
