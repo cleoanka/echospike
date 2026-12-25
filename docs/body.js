@@ -1301,6 +1301,7 @@
 
     function reset(seed) {
       rng = seed | 0;
+      use(0); // also when the last life ended while getting up
       calm();
       for (const a of [base, vel, qd, acc, torque, force, load, quat]) a.fill(0);
       quat[3] = 1;
@@ -1335,7 +1336,6 @@
       life.down = life.standing = life.falls = life.getUps = life.stretch = life.stretchStart = life.longest = 0;
       life.rising = false;
       env.getUp = false;
-      use(0);
       stand = base[1];
       if (obs.n > 0) {
         obs.n = 0;
