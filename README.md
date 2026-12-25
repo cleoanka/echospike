@@ -1,0 +1,126 @@
+<div align="center">
+
+# echospike
+
+**Spiking brains that evolve to hear in the dark, and pay for every spike.**
+
+![Python](https://img.shields.io/badge/python-3.10+-3776AB?logo=python&logoColor=white)
+![NumPy](https://img.shields.io/badge/simulation-NumPy%20only-013243?logo=numpy&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-a78bfa)](LICENSE)
+
+<img src="assets/hero_evolution.gif" width="100%" alt="Generation 1 starves after 7 seconds while the generation 70 champion forages by sonar in the same arena">
+
+</div>
+
+Blind agents live in a dark arena with food, hazards and obstacles. Their only sense is sonar, their only controller is a small spiking network, and every spike burns energy. No gradients, no training data: just NumPy, a genetic algorithm and starvation.
+
+Both sides of the animation show the same unseen arena. It was chosen because the evolved champion feeds close to danger there, so it is a highlight, not an average life. The averages are [below](#results).
+
+## Why metabolic SNNs?
+
+Spikes are expensive in real brains. In most simulated ones they are free, so nothing stops a network from firing constantly.
+
+Here, each hidden or motor spike costs 0.008 energy on top of a resting cost of 5 per second. An idle, silent agent starves in 10 seconds, and a noisy one starves sooner. Fitness is only `seconds survived + 10 × food eaten`; **it never mentions sparsity**. A control evolution with free spikes shows what the price changes.
+
+## How temporal echolocation works
+
+```mermaid
+flowchart LR
+    W["Dark arena"] -->|"11 sonar rays"| E["Echo<br/>distance → spike latency"]
+    E -->|"danger channel"| H["32 recurrent<br/>LIF neurons"]
+    E -->|"food channel"| H
+    H --> H
+    H --> M["4 motor neurons<br/>forward · brake · left · right"]
+    M -->|"thrust, steering"| W
+    H -.->|"cost per spike"| B[("Energy")]
+    M -.->|"cost per spike"| B
+    W -.->|"food + / hazards −"| B
+    B -.->|"survival"| G["Genetic algorithm"]
+    G -.->|"weights, biases, thresholds"| H
+```
+
+1. **Ping.** Every 80 ms the agent casts 11 rays over 120°. The nearest surface on each ray returns the echo and hides whatever is behind it.
+2. **Encode.** Each echo becomes one spike. A close object spikes early in the window, a far one late, and nothing within 8 m means no spike. Danger (walls, obstacles, hazards) and food use separate channels.
+3. **Think.** The leaky integrate-and-fire network runs 16 steps of 5 ms per ping. Membrane potentials carry over from one ping to the next.
+4. **Move.** Motor spike counts set thrust and steering.
+5. **Evolve.** 120 brains per generation, 8 new arenas each time, 6 elites, tournaments of 4, and Gaussian mutation of weights, biases and thresholds with a self-adapting step size.
+
+## Results
+
+70 generations, seed 0. The taxed evolution took 32 s on a 12-core Apple Silicon CPU.
+
+<img src="assets/evolution_metrics.png" width="100%" alt="Fitness, firing rate with and without the spike cost, food and survival over 70 generations">
+
+**Population**
+
+| | Generation 1 | Generation 70 |
+|---|---:|---:|
+| Mean fitness | 6.5 | **78.5** |
+| Best fitness | 15.8 | **143.0** |
+| Mean firing rate, spikes cost energy | 30.1 Hz | **19.2 Hz** |
+| Mean firing rate, spikes free (control) | 30.1 Hz | 38.7 Hz |
+
+**Champions on 128 arenas never used in evolution** (mean ± standard error; a life lasts at most 32 s)
+
+| Brain | Food eaten | Survival (s) | Firing rate (Hz) |
+|---|---:|---:|---:|
+| Generation 1 | 0.2 ± 0.04 | 7.9 ± 0.2 | 6.4 |
+| **Generation 70** | **9.7 ± 0.7** | **19.3 ± 1.0** | 19.6 |
+| Generation 70, echo timing scrambled | 7.0 ± 0.6 | 15.6 ± 1.0 | 19.3 |
+| Generation 70, deaf | 0.3 ± 0.05 | 4.9 ± 0.1 | 20.8 |
+| Evolved with free spikes, now taxed | 5.7 ± 0.6 | 12.4 ± 0.9 | 27.9 |
+
+- **The price makes the population quieter.** Same starting brains, same physics: firing falls by 36% when spikes cost energy and does not fall when they are free.
+- **The agents really use sonar.** Without echoes the champion does no better than generation 1.
+- **Echo timing carries part of the signal.** Randomising spike latency while keeping the same rays and channels costs this champion 29% of its food. Which rays return an echo carries much of the rest.
+
+<img src="assets/spike_raster.png" width="100%" alt="Sonar input, hidden spikes, motor commands and membrane potentials of the generation 70 champion while feeding near danger">
+
+### Replication
+
+Five independent evolutions with the same settings. Food is the champion's average over 128 unseen arenas.
+
+| Seed | Firing rate, spikes taxed (Hz) | Firing rate, spikes free (Hz) | Food, gen 1 | Food, gen 70 | Timing scrambled | Deaf |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 30.1 → 19.2 | 30.1 → 38.7 | 0.2 | **9.7** | 7.0 | 0.3 |
+| 1 | 30.3 → 14.4 | 30.4 → 57.9 | 0.5 | **7.2** | 6.7 | 0.6 |
+| 2 | 29.6 → 15.7 | 29.7 → 31.6 | 1.1 | **10.8** | 2.5 | 0.6 |
+| 3 | 30.5 → 14.3 | 30.6 → 30.0 | 1.3 | **15.5** | 10.2 | 0.4 |
+| 4 | 31.1 → 13.8 | 31.1 → 38.5 | 1.5 | **13.6** | 9.3 | 0.4 |
+
+The population becomes quieter under the tax in all five runs. Echo timing matters in four; in seed 1 the effect is within noise.
+
+### What this does not show
+
+- **A champion is not always quieter than its ancestor.** In seed 0, generation 1's best brain fires at only 6.4 Hz because it barely acts. Sparsity here describes the population, and most of the drop happens within 10 generations.
+- **Timing use may be coarse.** Uniform scrambling also shifts the average latency, and swapping real latencies between rays did not hurt the seed 0 champion. It seems to use how soon echoes arrive overall, not which ray is nearer.
+- **Sparsity is not free.** With free spikes, evolution finds a better forager: 14.0 food per life in its own untaxed world.
+- **Navigation is far from perfect.** The champion survives the full 32 s in 30% of unseen arenas and still bumps into things.
+
+## Quickstart
+
+```bash
+git clone https://github.com/cleoanka/echospike.git && cd echospike
+pip install -r requirements.txt && python run.py
+```
+
+This runs both evolutions, the held-out tests and all figures.
+
+| Option | Effect |
+|---|---|
+| `--seed 3` | a different evolution |
+| `--generations 150 --pop 200` | a longer, larger search |
+| `--no-control` | skip the free-spike evolution |
+| `--render-only` | redraw the figures from `runs/` |
+
+```text
+src/snn.py         LIF population, batched over genomes and arenas
+src/env.py         arena, sonar, energy, rollout; every constant is in Config
+src/evolve.py      genetic algorithm
+src/visualize.py   GIF and figures
+runs/              histories, champion brains, traces and summary.json from the run above
+```
+
+## License
+
+[MIT](LICENSE)
