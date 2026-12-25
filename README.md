@@ -56,7 +56,7 @@ One brain is trained for everything the page can do to it: grip, slopes, bumps, 
 | Nerves 0.1 s late | 0% | 0% |
 | Gravity 25 m/s² | 0% | 0% |
 
-After a fall it stood again within 6 s in 69% of the cases, against 27%. It pays for this with speed, covering 84 to 93% of the ordered distance on plain ground against 91 to 97%, and with restless feet: standing still, it shifts its weight all the time.
+After a fall it stood again within 6 s in 69% of the cases, against 27%. It pays for this with speed, covering 84 to 93% of the ordered distance on plain ground against 91 to 97%.
 
 <img src="assets/live_run.png" width="100%" alt="Eight moments of the human running at 3.5 m/s, with both feet off the ground in between">
 
