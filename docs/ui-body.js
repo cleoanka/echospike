@@ -1014,7 +1014,8 @@
       openSnapshot(text);
       say("train-note", `Restored generation ${count(madeSoFar())} from your last visit. Training is paused.`);
     } catch {
-      say("train-note", "Your last training could not be read, so this is a fresh start.", true);
+      try { localStorage.setItem(`${STORE(creature.key)}.older`, text); } catch { /* full: the original stays until the next save */ }
+      say("train-note", "Your last training does not fit this version, so this is a fresh start. A copy of it is kept.", true);
     }
   }
 

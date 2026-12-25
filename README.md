@@ -61,7 +61,21 @@ With its senses cut it falls at once. Tipped over by hand it is weaker: at a lea
 
 <img src="assets/live_human.png" width="100%" alt="Four moments of the human walking: heel lifts, leg swings, arms swing against the legs">
 
-The evolved creatures compare like this:
+**The raptor balances with its tail.** It was trained like the dog, needs no side support, follows speed orders up to 4 m/s and turns. In 48 unseen runs per case it never fell undisturbed, nor after a full-strength kick at 1.2 or 3 m/s. Locking the tail shows what it does (96 runs each, at 1.2 m/s):
+
+| Raptor, still up 5 s later | Tail free | Tail locked |
+|---|---:|---:|
+| Kick of 100% | 100% | 94% |
+| Kick of 150% | 79% | 57% |
+| Kick of 200% | 56% | 28% |
+| Tipped over by 10 degrees and still turning | 89% | 55% |
+| Tipped over by 15 degrees and still turning | 73% | 34% |
+
+The brain learned with a free tail, so part of the difference may come from a locked one being new to it. It cannot get up after a fall yet.
+
+<img src="assets/live_raptor.png" width="100%" alt="A kick from the side at 150%: a wide side step while the tail whips across, then it walks on">
+
+The evolved dog compares like this:
 
 | 32 unseen lives of 15 s | Median distance | Falls |
 |---|---:|---:|
@@ -69,11 +83,8 @@ The evolved creatures compare like this:
 | Dog, free spikes (twin run) | 21.7 m | 0 of 64 |
 | Dog, senses cut | 13.9 m | 0 |
 | Dog, one 80% kick | 20.2 m | 6 |
-| Raptor, 245 generations | 30.5 m | 6 |
-| Raptor, senses cut | 0.0 m | 32 |
-| Raptor, one strong kick (80%) | 9.0 m | 28 |
 
-This part is young. The dog has a bending spine, a loose neck and tail and driven paws, and met kicks of growing strength during evolution. A higher price per spike breeds quieter and slower dogs, and five times the default stops them from walking. At the default the effect is modest and varies: at generation 30, the population fired at 35, 22 and 43 Hz in three runs, against 46, 46 and 43 Hz with free spikes. The raptor met no kicks: it still falls in about a fifth of its lives and does not withstand strong kicks. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
+This part is young. The evolved dog has a bending spine, a loose neck and tail and driven paws, and met kicks of growing strength during evolution. A higher price per spike breeds quieter and slower dogs, and five times the default stops them from walking. At the default the effect is modest and varies: at generation 30, the population fired at 35, 22 and 43 Hz in three runs, against 46, 46 and 43 Hz with free spikes.
 
 ## Why metabolic SNNs?
 
