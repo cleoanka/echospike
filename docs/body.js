@@ -189,15 +189,18 @@
     // power use per second at rest, per spike, and per body weight times metre of muscle torque and second
     baseCost: 1, spikeCost: 0.002, effortCost: 2,
     // a life in evolution lasts until a fall or maxTime;
-    // fitness = metres walked - costs - fallCost
-    // costs = thrift * (cost of spikes + cost of muscles) + slipCost * metres slipped + jerkCost * jerk of the
-    //         muscle commands + shakeCost * joint shaking above about 6 Hz, but at most half of the metres
-    //         walked, so that an early fall never pays;
+    // fitness = metres walked - price of the spikes - other costs - fallCost
+    // price of the spikes = thrift * spikeCost * spikes, as if the brain had priceNeurons neurons, so that
+    //         large brains pay for how often a neuron fires and not for their size, and as if the life had
+    //         run its full time at the same rate, so that an early fall saves nothing;
+    // other costs = thrift * cost of muscles + slipCost * metres slipped + jerkCost * jerk of the muscle
+    //         commands + shakeCost * joint shaking above about 6 Hz, but at most half of the metres walked,
+    //         so that these do not reward an early fall either;
     // fallCost: metres for a fall, the first number before the lessons with kicks, then the second
     // once there are kicks, the share tumbles of all lives starts in mid-fall: at the hardest kicks the
     // body leans by 25 degrees in a random direction and turns on at 1 rad/s
     tumbles: 0.2,
-    maxTime: 15, thrift: 0.02, slipCost: 1, jerkCost: 0.01, shakeCost: 0.05, fallCost: [1, 10], shakeHertz: 6,
+    maxTime: 15, thrift: 0.02, slipCost: 1, jerkCost: 0.005, priceNeurons: 60, shakeCost: 0.05, fallCost: [1, 10], shakeHertz: 6,
     // orders of a body that takes commands: m/s, rad/s
     command: { speed: 4, turn: 1 }, lessonSpeed: 1.2,
     terrainHeight: 0.04, // bumps at terrain 1 rise and sink by about this much
@@ -1238,7 +1241,10 @@
   const bodies = {};
   for (const plan of PLANS) bodies[plan.key] = compile(plan);
   // every brain of a body that the page ships, the gradient-trained ones included
-  const startsOf = key => ({ ...(window.HUMAN_BRAIN && key === "human" && { athlete: window.HUMAN_BRAIN }), ...brainsOf(key) });
+  const startsOf = key => { // docs/human-brain.js and its like come beside the evolved ones
+    const athlete = window[`${key.toUpperCase()}_BRAIN`];
+    return { ...(athlete && { athlete }), ...brainsOf(key) };
+  };
   const brainsOf = key => window.BODY_DATA?.bodies?.[key]?.brains || {};
   const body = key => {
     if (!Object.hasOwn(bodies, key)) throw new Error(`unknown body: ${key}`);
@@ -1755,24 +1761,32 @@
 
   // Per-genome means over the lives. A creature that falls keeps the metres it has made.
   function score(cfg, out, nGenomes, nLives, rules) {
-    const s = { fitness: [], upright: [], dist: [], rate: [], falls: [], slip: [] };
+    const s = { fitness: [], upright: [], dist: [], rate: [], falls: [], slip: [], capped: [], walked: [] }, neurons = cfg.nHidden + cfg.nMotor * cfg.motorPool;
     for (let g = 0; g < nGenomes; g++) {
-      let seconds = 0, metres = 0, spikes = 0, falls = 0, slip = 0, costs = 0;
+      let seconds = 0, metres = 0, spikes = 0, falls = 0, slip = 0, costs = 0, price = 0, capped = 0, walked = 0;
       for (let i = g * nLives * STRIDE; i < (g + 1) * nLives * STRIDE; i += STRIDE) {
         seconds += out[i];
         metres += out[i + 1];
         spikes += out[i + 2];
         falls += out[i + 4];
         slip += out[i + 5];
-        const cost = cfg.thrift * out[i + 3] + cfg.slipCost * out[i + 5] + cfg.jerkCost * out[i + 6] + cfg.shakeCost * out[i + 7];
-        costs += Math.min(cost, Math.max(out[i + 1], 0) / 2);
+        const paid = rules.spikeCost * out[i + 2], muscles = out[i + 3] - paid, most = Math.max(out[i + 1], 0) / 2;
+        price += cfg.thrift * paid * cfg.priceNeurons / neurons * rules.lifeTime / out[i];
+        const cost = cfg.thrift * muscles + cfg.slipCost * out[i + 5] + cfg.jerkCost * out[i + 6] + cfg.shakeCost * out[i + 7];
+        costs += Math.min(cost, most);
+        if (out[i + 1] >= 3) {
+          walked++;
+          if (cost > most) capped++;
+        }
       }
-      s.fitness.push((metres - costs - cfg.fallCost[rules.pushes > 0 ? 1 : 0] * falls) / nLives);
+      s.fitness.push((metres - price - costs - cfg.fallCost[rules.pushes > 0 ? 1 : 0] * falls) / nLives);
+      s.capped.push(capped);
+      s.walked.push(walked);
       s.falls.push(falls / nLives);
       s.slip.push(slip / nLives);
       s.upright.push(seconds / nLives);
       s.dist.push(metres / nLives);
-      s.rate.push(spikes / (seconds * (cfg.nHidden + cfg.nMotor * cfg.motorPool)));
+      s.rate.push(spikes / (seconds * neurons));
     }
     return s;
   }
@@ -1895,7 +1909,7 @@
           const info = {
             generation, fitMax: s.fitness[best], fitMean: mean(s.fitness), rateMean: mean(s.rate),
             uprightMean: mean(s.upright), uprightBest: s.upright[best],
-            distMean: mean(s.dist), distBest: s.dist[best], assist: rules.assist, pushes: rules.kicks, familyCount, ms: performance.now() - t0,
+            distMean: mean(s.dist), distBest: s.dist[best], capped: mean(s.capped) / (mean(s.walked) || 1), assist: rules.assist, pushes: rules.kicks, familyCount, ms: performance.now() - t0,
           };
           this.record(info);
           this.chronicle(info, families, s.falls[best]);
@@ -1992,7 +2006,8 @@
             return Math.sqrt(sum / (N_TEST - 1) / N_TEST);
           };
           // metres without support, and under pushes, count for more
-          const value = (dist - cfg.fallCost[1] * s.falls[0]) * (rules.assist > 0 ? (1 - rules.assist) / 2 : 1) * (1 + rules.pushes / 2);
+          const early = rules.pushes > 0 ? 0 : cfg.fallCost[1] - cfg.fallCost[0]; // here a fall always costs the same
+          const value = (s.fitness[0] - early * s.falls[0]) * (rules.assist > 0 ? (1 - rules.assist) / 2 : 1) * (1 + rules.pushes / 2);
           const result = { generation, brain, dist, upright, value };
           if (this.isMilestone(generation)) this.addMilestone(result);
           const tested = this.isTested(generation);
@@ -2111,8 +2126,8 @@
       this.setBody(key || brain?.body || DEFAULT_BODY, brain);
     }
 
-    // Swap the creature; without a brain it gets its evolved one.
-    setBody(key, brain = "final") {
+    // Swap the creature; without a brain it gets its evolved one, or else its trained one, or a silent one.
+    setBody(key, brain = startsOf(key).final || startsOf(key).athlete || null) {
       this.body = body(key);
       this.bodyKey = key;
       this.engine = makeEngine(this.body);

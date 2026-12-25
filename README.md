@@ -36,19 +36,22 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures the fitness rewards distance, minus a price for spikes and muscle effort. Kick the creature, put it on ice, on the moon or in a storm, load its back, or evolve your own: from random brains, or from a trained one that you harden against kicks and bumps. The herd view runs the best of a generation together.
 
-**The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (3 m/s), steer it, and kick it.
+**The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (4 m/s), steer it, and kick it.
 
-| Human, 56 unseen runs each | Still up 5 s after the kick |
+| Human, 48 to 104 unseen runs each | Still up 5 s after the kick |
 |---|---:|
-| Walking 1.2 m/s, 40% kick | 100% |
-| Walking 1.2 m/s, 80% kick | 88% |
+| Walking 1.2 m/s, 80% kick | 100% |
+| Walking 1.2 m/s, 100% kick (1.2 m/s of sudden speed) | 99% |
 | Running 2.5 m/s, 80% kick | 100% |
+| Running 3 m/s, 100% kick | 100% |
 
-With its senses cut it falls at once.
+With its senses cut it falls at once. Tipped over by hand it is weaker: at a lean of 15 degrees and still turning, it saves about half of the tries.
+
+<img src="assets/live_run.png" width="100%" alt="Eight moments of the human running at 3.5 m/s, with both feet off the ground in between">
 
 <img src="assets/live_kick.png" width="100%" alt="A sideways kick while walking: the arms fly out, the legs cross, and a wide step catches the fall">
 
-**It gets up again.** When a kick does bring it down, it goes limp for a moment and then gets up by itself, or waits for you to press *Get up*. A second spiking brain does this, with muscles and ground contact only. In 104 unseen falls it stood again within 6 s in 96% (median 2.8 s), and in 83% it then walked on for 5 s without falling again. An upward help force was used early in its training and faded to zero.
+**It gets up again.** When a kick does bring it down, it goes limp for a moment and then gets up by itself, or waits for you to press *Get up*. A second spiking brain does this, with muscles and ground contact only. In 104 unseen falls it stood again within 6 s in 99% (median 2.8 s), and in 94% it then walked on for 5 s without falling again. An upward help force was used early in its training and faded to zero.
 
 <img src="assets/live_getup.png" width="100%" alt="From lying on the ground to standing in about three seconds: roll over, prop on an arm, lunge, stand">
 
@@ -60,15 +63,15 @@ The evolved creatures compare like this:
 
 | 32 unseen lives of 15 s | Median distance | Falls |
 |---|---:|---:|
-| Dog, 60 generations | 13.1 m | 0 |
-| Dog, senses cut | 2.1 m | 27 |
-| Dog, one 40% kick | 12.9 m | 0 |
-| Dog, one 80% kick | 12.6 m | 8 |
+| Dog, 120 generations | 20.8 m | 0 |
+| Dog, free spikes (twin run) | 21.7 m | 0 of 64 |
+| Dog, senses cut | 13.9 m | 0 |
+| Dog, one 80% kick | 20.2 m | 6 |
 | Raptor, 245 generations | 30.5 m | 6 |
 | Raptor, senses cut | 0.0 m | 32 |
 | Raptor, one strong kick (80%) | 9.0 m | 28 |
 
-This part is young. The dog has a bending spine, a loose neck and tail and driven paws, and met kicks of growing strength during evolution. In this version its costs hit a cap in nearly every life, so the price of spikes hardly shaped it; a corrected run is planned. The raptor met no kicks: it still falls in about a fifth of its lives and does not withstand strong kicks. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
+This part is young. The dog has a bending spine, a loose neck and tail and driven paws, and met kicks of growing strength during evolution. A higher price per spike breeds quieter and slower dogs, and five times the default stops them from walking. At the default the effect is modest and varies: at generation 30, the population fired at 35, 22 and 43 Hz in three runs, against 46, 46 and 43 Hz with free spikes. The raptor met no kicks: it still falls in about a fifth of its lives and does not withstand strong kicks. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
 
 ## Why metabolic SNNs?
 
