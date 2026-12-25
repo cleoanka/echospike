@@ -34,7 +34,7 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 <img src="assets/live_walk.png" width="100%" alt="Six evolved variants of the trained human walking together, with leaders, families and a chronicle beside them">
 
-Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures, spikes and muscle effort are paid for in the fitness, which rewards distance. Kick the creature, put it on ice, on the moon or in a storm, load its back, or evolve your own: from random brains, or from a trained one that you harden against kicks and bumps. The herd view runs the best of a generation together.
+Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures the fitness rewards distance, minus a price for spikes and muscle effort. Kick the creature, put it on ice, on the moon or in a storm, load its back, or evolve your own: from random brains, or from a trained one that you harden against kicks and bumps. The herd view runs the best of a generation together.
 
 **The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (3 m/s), steer it, and kick it.
 
@@ -68,7 +68,7 @@ The evolved creatures compare like this:
 | Raptor, senses cut | 0.0 m | 32 |
 | Raptor, one strong kick (80%) | 9.0 m | 28 |
 
-This part is young. The dog has a bending spine, a loose neck and tail and driven paws, and met kicks of growing strength during evolution. The raptor did not: it still falls in about a fifth of its lives and does not withstand strong kicks. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
+This part is young. The dog has a bending spine, a loose neck and tail and driven paws, and met kicks of growing strength during evolution. In this version its costs hit a cap in nearly every life, so the price of spikes hardly shaped it; a corrected run is planned. The raptor met no kicks: it still falls in about a fifth of its lives and does not withstand strong kicks. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
 
 ## Why metabolic SNNs?
 
