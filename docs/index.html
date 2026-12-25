@@ -8,7 +8,7 @@
 <meta name="description" content="Watch evolved spiking neural networks look for food by sonar or walk on jointed legs, steer them yourself, change their world, and train your own.">
 <title>echospike live</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Ccircle cx='10' cy='16' r='4' fill='%23f4f1ff'/%3E%3Cpath d='M17 9a10 10 0 0 1 0 14M22 5a16 16 0 0 1 0 22' fill='none' stroke='%2338c6ff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 
@@ -148,6 +148,14 @@
       <div class="seg brains" role="group" aria-label="Brain" id="b-brains"></div>
       <button type="button" class="btn" id="b-compare" aria-pressed="false"></button>
     </div>
+    <div class="field learning" id="b-learning-box" hidden>
+      <span id="b-learning-label">Learn while it lives</span>
+      <div class="seg" role="group" aria-labelledby="b-learning-label" id="b-learning">
+        <button type="button" data-value="off">Off</button>
+        <button type="button" data-value="on">On</button>
+      </div>
+      <button type="button" class="btn" id="b-try">Try it</button>
+    </div>
     <p class="hint" id="b-brain-hint"></p>
     <div class="field playback">
       <button type="button" class="btn pause-btn" id="b-pause" aria-keyshortcuts="Space">Pause</button>
@@ -200,6 +208,7 @@
       <button type="button" role="tab" id="b-tab-world" data-value="world" aria-controls="b-world">World</button>
       <button type="button" role="tab" id="b-tab-train" data-value="train" aria-controls="b-train">Train<small id="b-train-badge"></small></button>
       <button type="button" role="tab" id="b-tab-herd" data-value="herd" aria-controls="b-herd">Herd</button>
+      <button type="button" role="tab" id="b-tab-learn" data-value="learn" aria-controls="b-learn">Learn</button>
       <button type="button" role="tab" id="b-tab-brains" data-value="brains" aria-controls="b-brains-panel">My brains</button>
     </div>
     <div id="b-watch" class="watch" role="tabpanel" aria-labelledby="b-tab-watch"></div>
@@ -292,6 +301,30 @@
         <figcaption class="row"><span>Spikes per neuron</span><small>average of all brains</small><b id="b-rate-last"></b></figcaption>
         <div class="plot"><canvas role="img" id="b-rate-chart"></canvas></div>
       </figure>
+    </section>
+    <section id="b-learn" class="learn-panel" role="tabpanel" aria-labelledby="b-tab-learn">
+      <p>Its brain learns to keep the ordered speed, for example uphill or with a load. The blue twin beside it lives the same life, but does not learn.</p>
+      <p class="learn-state"><span id="b-learn-state"></span> <span class="lead" id="b-lead"></span></p>
+      <figure class="chart slower">
+        <figcaption class="row"><span>Slower than ordered, m/s</span><small>as each one feels it; below 0 it is too fast</small></figcaption>
+        <ul class="legend">
+          <li class="learner">Learning <b id="b-error-own"></b></li>
+          <li class="twin">Twin <b id="b-error-twin"></b></li>
+        </ul>
+        <div class="plot"><canvas role="img" id="b-error-chart"></canvas></div>
+      </figure>
+      <div>
+        <div class="row"><span>Its synapses have changed by</span></div>
+        <p class="metres" id="b-changed"></p>
+        <p class="hint" id="b-changed-hint"></p>
+      </div>
+      <form class="keep-form" id="b-learned-form">
+        <label for="b-learned-name">Save what it has learned</label>
+        <input type="text" id="b-learned-name" maxlength="60" autocomplete="off">
+        <button type="submit" class="btn solid" id="b-learned-save">Save to My brains</button>
+        <button type="button" class="btn" id="b-forget">Forget</button>
+      </form>
+      <p class="hint" id="b-learned-note" role="status"></p>
     </section>
     <section id="b-brains-panel" class="brains-panel" role="tabpanel" aria-labelledby="b-tab-brains">
       <form class="keep-form" id="b-keep-form">
@@ -420,6 +453,14 @@
     </div>
   </div>
 
+  <div class="rise lesson" id="p-learning-box" hidden>
+    <span><span id="p-learning-name">Learn while it lives</span><small id="p-changed"></small></span>
+    <div class="seg" role="group" aria-labelledby="p-learning-name" id="p-learning">
+      <button type="button" data-value="off">Off</button>
+      <button type="button" data-value="on">On</button>
+    </div>
+  </div>
+
   <p class="cue" id="p-cue" role="status"></p>
 
   <div class="keys move" role="group" aria-label="Move">
@@ -498,18 +539,18 @@ if (location.protocol.startsWith("http")) fetch(location.pathname, { cache: "no-
   if (newest && mine && newest !== mine && !location.search.includes(`v=${newest}`)) location.replace(`${location.pathname}?v=${newest}${location.hash}`);
 }).catch(() => { /* offline: this copy works */ });
 </script>
-<script src="brains.js?v=8"></script>
-<script src="sim.js?v=8"></script>
-<script src="train.js?v=8"></script>
-<script src="ui.js?v=8"></script>
-<script src="body-brains.js?v=8"></script>
-<script src="body.js?v=8"></script>
-<script src="view3d.js?v=8"></script>
-<script src="human-brain.js?v=8"></script>
-<script src="dog-brain.js?v=8"></script>
-<script src="raptor-brain.js?v=8"></script>
-<script src="ui-body.js?v=8"></script>
-<script src="play-scene.js?v=8"></script>
-<script src="ui-play.js?v=8"></script>
+<script src="brains.js?v=9"></script>
+<script src="sim.js?v=9"></script>
+<script src="train.js?v=9"></script>
+<script src="ui.js?v=9"></script>
+<script src="body-brains.js?v=9"></script>
+<script src="body.js?v=9"></script>
+<script src="view3d.js?v=9"></script>
+<script src="human-brain.js?v=9"></script>
+<script src="dog-brain.js?v=9"></script>
+<script src="raptor-brain.js?v=9"></script>
+<script src="ui-body.js?v=9"></script>
+<script src="play-scene.js?v=9"></script>
+<script src="ui-play.js?v=9"></script>
 </body>
 </html>

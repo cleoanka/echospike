@@ -445,7 +445,7 @@
     let slip = 0; // metres the feet slid under load, weighted by the load
     const pushes = Array.from({ length: 8 }, () => ({ left: 0, link: 0, at: new Float64Array(3), f: new Float64Array(3) }));
     // strength scales the muscles, cargo is kg on the back, wind N sideways, sag the delay of the senses in s
-    const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, clutter: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false, startFlip: false,
+    const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, clutter: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false, startFlip: false, learning: false,
                   pushGap: cfg.pushGap, spikeCost: cfg.spikeCost, pushes: 0, assist: 0, numb: false,
                   tilt: 0, nx: 0, ny: 1, level: 0, speed: 0, turn: 0, flip: 0 };
 
@@ -1256,7 +1256,7 @@
       ({ net, own } = seats[n]);
       if (!own.leak) tune();
     }
-    const forget = () => { for (const { net: other } of seats.slice(1)) other.H = other.K = 0; };
+    const forget = () => { for (const { net: other } of seats.slice(1)) other.H = other.K = 0; habit.born = null; };
     function resize(H, K) {
       if (net.H === H && net.K === K) return;
       const M = ways * K;
@@ -1380,6 +1380,8 @@
       life.flip = null;
       life.flips = life.flipsLanded = 0;
       env.getUp = env.startFlip = false;
+      habit.resting = habit.error = habit.ordered = 0;
+      pause(HABIT.warm);
       stand = base[1];
       if (obs.n > 0) {
         obs.n = 0;
@@ -1687,12 +1689,76 @@
       life.over = false;
     }
 
+    /* Learning while it lives. The synapses of the two neurons that carry the ordered speed grow while the
+       body feels that it moves slower than ordered, and shrink while it is too fast, each in step with how
+       much its neuron fires: change = rate x felt error x activity x weight. So it learns to keep its speed
+       with a load, uphill or with weak muscles. It learns nothing during a start, a new order, a flip or a
+       fall, and a fall undoes part of what was learned, because more push is what often leads to it. */
+    const HABIT = { rate: 0.17, fade: 0.003, most: 0.7, every: 0.5, smooth: 1, warm: 3, slowest: 0.3, undo: 0.6, sore: 4 };
+    const habit = { gain: [0, 0], born: null, error: 0, resting: 0, ordered: 0, sum: 0, n: 0, mean: 0, seconds: 0 };
+    // Called with a new brain, and with what it had learned before, if anything.
+    function raise(gain = [0, 0]) {
+      const { H, wIn } = seats[0].net, o = cfg.at.order;
+      habit.born = cfg.commands && own.byOrder ? wIn.slice(o * H, (o + 2) * H) : null;
+      unlearn();
+      teach(gain[0], gain[1]);
+    }
+    function unlearn() {
+      habit.seconds = habit.error = 0;
+      pause(HABIT.warm);
+      teach(0, 0);
+    }
+    function teach(a, b) {
+      const { gain, born } = habit;
+      gain[0] = gain[1] = 0;
+      if (!born) return;
+      const { H, wIn } = seats[0].net, at = cfg.at.order * H;
+      gain[0] = min(max(a, -HABIT.most), HABIT.most);
+      gain[1] = min(max(b, -HABIT.most), HABIT.most);
+      for (let i = 0; i < 2; i++) {
+        const g = Math.exp(gain[i]);
+        for (let j = i * H; j < (i + 1) * H; j++) wIn[at + j] = g === 1 ? born[j] : born[j] * g;
+      }
+    }
+    function pause(seconds) {
+      habit.resting = max(habit.resting, seconds);
+      habit.sum = habit.n = habit.mean = 0;
+    }
+    // After each tick. The felt speed is what the drift neurons get, late nerves included.
+    function practise(wasUp) {
+      const { gain } = habit, ordered = env.speed, dt = cfg.dtTick;
+      if (life.fell || inHand() || inFlip() || life.flip === "slowing") {
+        if (wasUp && life.fell && env.learning) teach(gain[0] * (1 - HABIT.undo), gain[1] * (1 - HABIT.undo));
+        pause(HABIT.sore);
+        habit.ordered = ordered;
+        return;
+      }
+      const off = ordered - sense[4] * own.scale.drift;
+      habit.error += (off - habit.error) * dt / 2;
+      if (abs(ordered - habit.ordered) > 0.05) {
+        habit.ordered = ordered;
+        pause(HABIT.warm);
+      }
+      if (habit.resting > 0) {
+        habit.resting -= dt;
+        return;
+      }
+      if (!env.learning || env.numb || abs(ordered) < HABIT.slowest) return;
+      habit.sum += off;
+      habit.seconds += dt;
+      if (++habit.n * dt < HABIT.every - 1e-9) return;
+      habit.mean += (1 - Math.exp(-HABIT.every / HABIT.smooth)) * (habit.sum / habit.n - habit.mean);
+      habit.sum = habit.n = 0;
+      const o = cfg.at.order, step = HABIT.every * HABIT.rate * habit.mean * Math.sign(ordered) / max(abs(ordered), 0.5), keep = 1 - HABIT.every * HABIT.fade;
+      teach(keep * gain[0] + step * min(max(sense[o], 0), 1), keep * gain[1] + step * min(max(sense[o + 1], 0), 1));
+    }
+
     // One tick: sense, think and move T times. A fallen body goes limp and stays in the world.
     function tick(silent) {
       if (seats[2].net.H) leap();
       if (life.fell && seats[1].net.H) lie();
       if (obs.n > 0) carryOn();
-      const alive = !life.fell || life.rising, tone = alive ? 1 : max(1 - life.down / 0.3, 0.03);
+      const alive = !life.fell || life.rising, tone = alive ? 1 : max(1 - life.down / 0.3, 0.03), wasUp = !life.fell;
       let spikes = 0, effort = 0;
       life.pushed = false;
       if (!life.fell && env.pushes > 0 && life.time >= nextPush) {
@@ -1728,7 +1794,7 @@
       if (own.byOrder) life.distance += (vel[3] * cos(life.facing) + vel[5] * sin(life.facing)) * cfg.dtTick;
       else life.distance = feetX() - startX;
       life.tilt = atan2(sqrt(rot[1] * rot[1] + rot[7] * rot[7]), rot[4]);
-      if (life.fell) return;
+      if (life.fell) return void (habit.born && practise(wasUp));
       life.stretch = life.distance - life.stretchStart;
       life.longest = max(life.longest, life.stretch);
       life.fell = !inHand() && hasFallen(); // held up or pressed down is not fallen
@@ -1737,6 +1803,7 @@
         life.down = 0;
         kicked.length = 0;
       }
+      if (habit.born && !silent) practise(wasUp);
       while (kicked.length && !life.fell && life.time >= kicked[0] + 3) {
         kicked.shift();
         life.kicks++;
@@ -1767,7 +1834,7 @@
       out[at + 7] = calmness.shake;
     }
 
-    return { loadHalf, loadWhole, tip, reset, calm, tick, live, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
+    return { loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
              get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
              tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, calmness, retime: () => { startX = feetX(); } };
@@ -2226,6 +2293,7 @@
     });
     engine.use(0);
     loadBrain(engine, cfg, brain);
+    engine.raise(brain.learned);
   }
 
   // Random, unstructured brains; a per-genome threshold gain spreads them from calm to manic.
@@ -2763,6 +2831,7 @@
       this.throttle = "normal";
       this.assist = 0;
       this.autoGetUp = true; // for brains that can get up by themselves
+      this.learning = false; // let the brain adapt to its world while it lives, if it takes orders
       for (const { key: name, value } of SETTINGS) this[name] = value;
       this.command = { speed: COMMON.lessonSpeed, turn: 0, skill: "move" }; // for bodies that take orders
       this.setBody(key || brain?.body || DEFAULT_BODY, brain);
@@ -2785,6 +2854,7 @@
       this.com = [0, 0, 0];
       this.floor = { tilt: 0, point: [0, 0, 0] }; // the plane through point; uphill towards +x
       this.state = {};
+      this.learned = { changed: 0, gain: [1, 1], error: 0, seconds: 0, active: false };
       this.setBrain(brain);
       this.reset();
     }
@@ -2795,6 +2865,8 @@
       if (found?.body && found.body !== cfg.key) throw new Error(`this brain belongs to the body ${found.body}`);
       if (found) loadBrains(this.engine, cfg, found);
       else this.engine.forget();
+      this.brain = found || null;
+      this.canLearn = !!this.engine.habit.born;
       this.brainKey = named ? brain : null;
       this.silent = !found;
       this.assist = found?.assist || 0;
@@ -2887,6 +2959,26 @@
     // Start getting up now; without effect while standing.
     getUp() { if (this.canGetUp && this.engine.life.fell) this.engine.env.getUp = true; }
 
+    // Back to the weights it was born with.
+    forget() {
+      this.engine.unlearn();
+      this.publish();
+    }
+    // The brain with what it has learned here, to be saved or given to another BodySim.
+    learnedBrain() {
+      const { gain } = this.engine.habit, { learned, ...brain } = this.brain || {};
+      return this.canLearn && (gain[0] || gain[1]) ? { ...brain, learned: [...gain] } : this.brain && brain;
+    }
+    // The same body in the same world and life, but with the weights it was born with and never learning.
+    twin() {
+      const { learned, ...born } = this.brain || {}, twin = new BodySim(this.brain && born, { body: this.bodyKey, seed: this.seed, spikeCost: this.spikeCost, pushes: this.pushes });
+      for (const { key } of SETTINGS) twin[key] = this[key];
+      for (const key of ["gravity", "floorTilt", "throttle", "assist", "autoGetUp"]) twin[key] = this[key];
+      Object.assign(twin.command, this.command);
+      twin.reset();
+      return twin;
+    }
+
     // Stop, flip and walk on as ordered. Says whether it will: not while down, held or already at it.
     flip() {
       const { life, env } = this.engine;
@@ -2928,6 +3020,7 @@
       const bumps = env.terrain;
       this.applyWorld();
       env.autoGetUp = this.autoGetUp;
+      env.learning = !!this.learning;
       env.spikeCost = Math.max(Number(this.spikeCost) || 0, 0);
       env.pushes = this.pushes ? 1 : 0;
       env.numb = this.throttle === "numb";
@@ -3023,6 +3116,15 @@
       this.floor.tilt = env.tilt;
       this.floor.point[0] = base[0];
       this.floor.point[1] = (env.level - base[0] * env.nx) / env.ny;
+      // learned.changed: by which share the weights that learn differ from birth, on average; error: m/s that it
+      // feels too slow (or, below 0, too fast) over the last seconds; active: false in the pauses
+      const { habit } = e, { gain } = habit;
+      this.learned.changed = (Math.abs(Math.exp(gain[0]) - 1) + Math.abs(Math.exp(gain[1]) - 1)) / 2;
+      this.learned.gain[0] = Math.exp(gain[0]);
+      this.learned.gain[1] = Math.exp(gain[1]);
+      this.learned.error = this.canLearn ? habit.error : 0;
+      this.learned.seconds = habit.seconds;
+      this.learned.active = !!this.learning && this.canLearn && habit.resting <= 0 && !life.fell && Math.abs(env.speed) >= 0.3;
       Object.assign(this.state, { time: life.time, alive: !life.fell || this.canGetUp,
                                   cause: life.fell && !this.canGetUp ? "fell" : null, down: life.fell, falls: life.falls,
                                   getUps: life.getUps, longest: life.longest,

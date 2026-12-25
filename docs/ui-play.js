@@ -39,7 +39,7 @@
   const say = (keys, buttons) => (touch.matches ? buttons : keys);
 
   let creature = creatures[0], sim = null, view = null, previous = null;
-  let paused = false, phase = 0, autoGetUp = false, order = { speed: 0, turn: 0 }, asked = order, settled = 0, path = [];
+  let paused = false, phase = 0, autoGetUp = false, learning = false, order = { speed: 0, turn: 0 }, asked = order, settled = 0, path = [];
   let learnt = 0;                                   // the first hints: 0 walk, 1 run, 2 done
   const held = new Map();                           // what holds a control down (a key or a finger): the control
 
@@ -125,9 +125,10 @@
   }
 
   function makeBody() {
+    if (sim?.canLearn) creatures.find(({ key }) => key === sim.creature).brain = sim.learnedBrain();   // it keeps what it has learned
     sim = new BodySim(creature.brain, { body: creature.key });
     sim.creature = creature.key;
-    Object.assign(sim, scene.world, { pushes: false, autoGetUp });
+    Object.assign(sim, scene.world, { pushes: false, autoGetUp, learning });
     const { nHidden, nMotor } = sim.cfg;
     set("blurb", `You steer it. Your keys only give orders: a brain of ${EchoUI.count(nHidden + nMotor)} spiking neurons (${nHidden} inner) moves the muscles and keeps the balance.`);
   }
@@ -145,6 +146,8 @@
     root.querySelector('[data-tap="pause"] span').textContent = paused ? "Go on" : "Pause";
     for (const button of $("creatures").children) button.setAttribute("aria-pressed", button.dataset.value === creature.key);
     for (const button of $("rise").children) button.setAttribute("aria-pressed", (button.dataset.value === "on") === autoGetUp);
+    for (const button of $("learning").children) button.setAttribute("aria-pressed", (button.dataset.value === "on") === learning);
+    $("learning-box").hidden = !sim.canLearn;
   }
 
   function speedNow() {
@@ -160,6 +163,7 @@
     set("speed", speed.toFixed(1));
     set("asked", asked.speed.toFixed(1));
     set("falls", falls ? `Falls ${falls}, got up ${getUps}` : "");
+    set("changed", learning || sim.learned?.changed > 0 ? `synapses changed by ${(sim.learned.changed * 100).toFixed(1)}%` : "keeps its speed better");
     set("flips", flips ? `Flips landed ${flipsLanded} of ${flips}` : "");
 
     root.querySelector('[data-tap="flip"]').disabled = !canFlip() || down() || sim.flipping();
@@ -230,6 +234,13 @@
     autoGetUp = button.dataset.value === "on";
     sim.autoGetUp = autoGetUp;
     try { localStorage.setItem(GET_UP, autoGetUp ? "on" : "off"); } catch { /* storage is switched off */ }
+    showKeys();
+  });
+
+  $("learning").addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    learning = sim.learning = button.dataset.value === "on";
     showKeys();
   });
 

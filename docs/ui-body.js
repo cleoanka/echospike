@@ -36,7 +36,7 @@
     return {
       key, label, blurb, brains, ready, cfg, best,
       first: ready.find(name => name !== best) || best,
-      brain: best, price: cfg.spikeCost, records: {}, trainable, train: newTrain(trainable.includes("gradient") ? "gradient" : "random"), restored: false,
+      brain: best, price: cfg.spikeCost, records: {}, learnt: {}, trainable, train: newTrain(trainable.includes("gradient") ? "gradient" : "random"), restored: false,
     };
   }).filter(({ brains, best }) => brains[best].method === "gradient" || brains[best].generation > 1);  // the rest cannot walk yet
   let creature = creatures.find(c => c.key === "human") || creatures[0];                      // the engine lists the best walker first
@@ -44,7 +44,7 @@
 
   const NAMES = { gen1: "Untrained", final: "Evolved", notax: "Evolved, free spikes", gradient: "Trained", yours: "Your brain" };
   const nameOf = key => (key === "saved" ? creature.savedName : NAMES[key] || creature.brains[key].label);
-  const TABS = ["watch", "world", "train", "herd", "brains"];
+  const TABS = ["watch", "world", "train", "herd", "learn", "brains"];
   const panel = name => $(name === "brains" ? "brains-panel" : name);
   const SENSES = { normal: "It feels its tilt, joints and feet.", numb: "It feels nothing, only its rhythm." };
 
@@ -52,7 +52,7 @@
 
   const state = {
     compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true, camera: "behind", mouse: "kick", tool: null, placed: [],
-    speed: 1, paused: false, tab: "watch", command: null, herd: false,
+    speed: 1, paused: false, tab: "watch", command: null, herd: false, learning: false,
   };
 
   // Every slider of the world: its key is also the name of the setting in the body, except for the tilt.
@@ -103,6 +103,8 @@
   const MOUSE = "echospike.walk.mouse";
   try { if (localStorage.getItem(MOUSE) === "grab") state.mouse = "grab"; } catch { /* storage is switched off */ }
 
+  const TWIN_HUE = 197;                             // the blue of the twin, on the stage and in its curve
+  const CURVE = 60, CURVE_STEP = 10;                // seconds of the two curves, and ticks between their points
   const HERD = 6;                                   // bodies on stage, with the shown one
   const LANE_WIDTH = 1.1;                           // metres between two of them
   const drawable = BodyView.features || {};
@@ -168,6 +170,7 @@
 
     // Your own brain is still changing, so every try picks it up again. A replay takes the brain of the record.
     loadBrain(record) {
+      this.remember();
       if (this.body !== creature.key) {
         this.body = creature.key;
         this.sim = new BodySim(creature.brains[creature.first] ?? null, { body: creature.key });
@@ -185,15 +188,41 @@
         if (brain.family) this.accent = hueOf(brain.family);
         this.name = `${train.look === "best" ? "Your best brain" : this.name}, generation ${count(generation)}`;
       }
-      this.sim.setBrain(weights);
+      // It goes on with what it learned in earlier tries. A replay starts as the record did, and a comparison as it was trained.
+      const learnt = creature.learnt[this.brain];
+      this.start = record ? record.life.start : learnt?.weights === weights && !state.compare ? learnt.brain : weights;
+      this.sim.setBrain(this.start);
       this.weights = weights;
+      this.owner = creature;
+      this.key = this.brain;
+      this.passing = Boolean(record) || state.compare;
       this.assist = weights.assist || 0;
       this.cfg = this.sim.cfg;         // the number of neurons depends on the brain
     }
 
+    // Keeps what the brain on stage has learned while it lived.
+    remember() {
+      if (!this.owner || this.passing || !this.sim.canLearn) return;
+      this.owner.learnt[this.key] = { weights: this.weights, brain: this.sim.learnedBrain() };
+    }
+
+    canLearn() { return this.sim.canLearn && this.sim.commandRange.speed[1] > 0; }   // an untrained brain has no speed to keep
+
+    learns() { return state.learning && this.canLearn(); }
+
+    // The same body and life with the weights it was trained with. It never learns.
+    addTwin() {
+      this.herd = [];
+      const sim = this.sim.twin();
+      for (const thing of state.placed) this.perform(sim, "place", thing);
+      this.herd = [{ sim, prev: BodyView.snapshot(sim), accent: TWIN_HUE, dim: 0, side: -LANE_WIDTH, twin: true }];
+    }
+
+    twin() { return this.herd[0]?.twin ? this.herd[0].sim : null; }
+
     showName() {
       const label = this.replaying ? `Replay of the record, ${this.replaying.distance.toFixed(1)} m`
-        : `${this.name}${this.herd.length ? `, with ${this.herd.length} others` : ""}`;
+        : `${this.name}${this.herd.length && !this.twin() ? `, with ${this.herd.length} others` : ""}`;
       this.root.querySelector(".lane-name").textContent = state.compare || this.brain === "yours" || this.replaying ? label : "";
       if (state.compare) this.monitor.dataset.name = this.name;
       else delete this.monitor.dataset.name;
@@ -205,7 +234,7 @@
       this.loadBrain(record);
       this.replaying = record;
       // A life is its brain, its seed and everything done to it, so it can be repeated exactly.
-      this.life = record ? record.life : { brain: this.weights, generation: this.generation, seed, log: [] };
+      this.life = record ? record.life : { brain: this.weights, start: this.start, generation: this.generation, seed, log: [] };
       this.cursor = 0;
       this.ticks = 0;
       this.over = false;
@@ -218,6 +247,8 @@
       this.sim.reset(this.life.seed);
       if (!record) for (const thing of state.placed) this.act("place", thing);
       if (state.herd && !record && !state.compare && this.brain === "yours") this.gatherHerd();
+      if (this.learns() && !record && !state.compare) this.addTwin();
+      this.curve = [];
       this.showName();
       this.view.forget();
       this.previous = BodyView.snapshot(this.sim);
@@ -246,7 +277,7 @@
       const { tilt, ...rest } = state.world;
       return {
         ...rest, pushes: state.pushes, throttle: state.senses, floorTilt: tilt * Math.PI / 180, spikeCost: creature.price, autoGetUp: state.autoGetUp,
-        assist: state.support ? this.assist : 0, command: this.sim.commandRange.speed[1] > 0 ? { ...state.command } : null,
+        learning: this.learns() && !state.compare, assist: state.support ? this.assist : 0, command: this.sim.commandRange.speed[1] > 0 ? { ...state.command } : null,
       };
     }
 
@@ -270,6 +301,7 @@
       else if (what === "erase") sim.removeObstacle(value);
       else if (what === "move") sim.moveObstacle(value.index, value.x, value.z);
       else if (what === "clear") sim.clearObstacles();
+      else if (what === "forget") sim.forget();
     }
 
     // Everything the visitor does goes through here. During a replay it takes over from the recording.
@@ -278,6 +310,7 @@
       if (!this.over) this.life.log.push({ tick: this.ticks, what, value });
       this.perform(this.sim, what, value);
       for (const { sim } of this.herd) if (!["kick", "push"].includes(what) || sim.state.alive) this.perform(sim, what, value);
+      if (this.twin()) this.twin().learning = false;
     }
 
     takeOver() {
@@ -324,6 +357,10 @@
         other.dim = other.sim.state.alive || other.sim.state.recovering ? 0 : 0.35;
       }
       if (this.over) return;
+      if (this.twin() && this.ticks % CURVE_STEP === 0) {
+        this.curve.push([this.sim.state.time, this.sim.learned.error, this.twin().learned.error]);
+        if (this.curve.length * CURVE_STEP * this.cfg.dtTick > CURVE) this.curve.shift();
+      }
       if (frame.push) this.view.showPush(frame.push.point, frame.push.impulse);
       this.recent.push(frame);
       if (this.recent.length > AVERAGE) this.recent.shift();
@@ -916,6 +953,7 @@
     $("support-box").hidden = !lanes.some(lane => lane.assist > 0);
     press("support", value => (value === "on") === state.support);
     refreshCommands();
+    refreshLearning();
     $("getup-box").hidden = !lanes.some(lane => lane.canGetUp());
     press("auto-getup", value => (value === "on") === state.autoGetUp);
     const flips = lanes.some(lane => lane.canFlip());
@@ -934,6 +972,134 @@
     refreshTraining();
   }
 
+  /* ---------- learning while it lives ---------- */
+
+  // The world of the Try it button: one in which each creature, as it was trained, clearly misses its speed without falling.
+  const UPHILL = ["uphill", { tilt: 10 }], TRY = { human: UPHILL, raptor: UPHILL, dog: ["20 kg", { load: 20 }] };
+  const tryWorld = () => TRY[creature.key] || UPHILL;
+
+  const canLearn = () => Boolean(lanes[0]?.canLearn());
+
+  function refreshLearning() {
+    const able = canLearn();
+    $("learning-box").hidden = $("tab-learn").hidden = !able;
+    if (!able && state.tab === "learn") state.tab = "watch";
+    $("try").textContent = `Try it: ${tryWorld()[0]}`;
+    press("learning", value => (value === "on") === (state.learning && !state.compare));
+    showLearning();
+  }
+
+  function setLearning(on) {
+    state.learning = on;
+    if (on) {
+      state.herd = false;
+      state.tab = "learn";
+      if (state.compare) { state.compare = false; buildLanes(); }
+      else restart();                               // it and its twin start together
+    } else for (const lane of lanes) if (lane.twin()) { lane.herd = []; lane.showName(); }
+  }
+
+  function showLearning() {
+    if (state.tab !== "learn" || !canLearn()) return;
+    const [lane] = lanes, { sim, curve } = lane, twin = lane.twin(), { learned } = sim;
+    const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+    const speed = value => value.toFixed(2).replace("-0.00", "0.00");
+    const ordered = Math.abs(sim.command.speed) >= 0.3;
+    set("learn-state", state.compare ? "Off while two brains are compared." : !state.learning ? "Learning is off." : lane.replaying ? "Replay of the record."
+      : learned.active ? "It is learning now." : sim.state.down ? "It pauses until it stands again." : !ordered ? "It pauses while it stands. Order it to walk." : "It pauses for a few seconds after a start, a new order or a fall.");
+    const lead = twin ? sim.state.distance - twin.state.distance : 0;   // it soon walks out of the picture
+    set("lead", Math.abs(lead) >= 0.5 ? `The twin is ${Math.abs(lead).toFixed(1)} m ${lead > 0 ? "behind" : "ahead"}.` : "");
+    set("error-own", speed(learned.error));
+    set("error-twin", twin ? speed(twin.learned.error) : "–");
+    set("changed", `${(learned.changed * 100).toFixed(1)}%`);
+    set("changed-hint", `On average, against the brain it was trained with. ${count(2 * lane.cfg.nHidden)} synapses that carry the ordered speed can change. A fall undoes part of it.`);
+    $("forget").disabled = $("learned-save").disabled = !(learned.changed > 0);
+    $("learned-name").placeholder = learnedName();
+    drawCurves(curve);
+  }
+
+  // How much slower than ordered the learner and its twin feel, over the last minute
+  function drawCurves(curve) {
+    const canvas = $("error-chart");
+    fitCanvas(canvas);
+    const g = canvas.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2), w = canvas.width / dpr, h = canvas.height / dpr;
+    const left = 36, right = w - 8, top = 10, bottom = h - 22, step = 0.1;
+    const values = curve.flatMap(([, a, b]) => [a, b]);
+    const high = Math.max(2, Math.ceil(Math.max(0, ...values) / step)) * step, low = Math.min(-1, Math.floor(Math.min(0, ...values) / step)) * step;
+    const from = curve[0]?.[0] || 0, to = Math.max(from + 20, curve.at(-1)?.[0] || 0);
+    const X = x => left + (x - from) / (to - from) * (right - left), Y = y => bottom - (y - low) / (high - low) * (bottom - top);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    g.font = `500 12px ${colours.font}`;
+    g.textBaseline = "middle";
+    g.lineWidth = 1;
+    const every = Math.max(1, Math.ceil((high - low) / step / 5));
+    for (let n = Math.round(low / step); n <= Math.round(high / step); n++) {
+      if (n % every) continue;
+      const y = Y(n * step);
+      g.strokeStyle = n ? "#1f2836" : "#66758a";
+      g.beginPath(); g.moveTo(left, y); g.lineTo(right, y); g.stroke();
+      g.fillStyle = "#9aa7b6";
+      g.textAlign = "right";
+      g.fillText((n * step).toFixed(1), left - 8, y);
+    }
+    g.fillStyle = "#9aa7b6";
+    g.textBaseline = "alphabetic";
+    g.fillText(`${Math.round(to)} s`, right, h - 4);
+    g.textAlign = "left";
+    g.fillText(`${Math.round(from)} s`, left, h - 4);
+    g.fillText("0 = as fast as ordered", left + 6, Y(0) + 15);
+    g.lineWidth = 2;
+    g.lineJoin = "round";
+    [[2, `hsl(${TWIN_HUE} 100% 61%)`], [1, colours.hidden]].forEach(([n, colour]) => {
+      g.strokeStyle = colour;
+      g.beginPath();
+      for (const point of curve) g.lineTo(X(point[0]), Y(point[n]));
+      g.stroke();
+    });
+    const last = curve.at(-1);
+    canvas.setAttribute("aria-label", last ? `After ${last[0].toFixed(0)} seconds the learning body is ${last[1].toFixed(2)} metres per second too slow, its twin ${last[2].toFixed(2)}` : "No curves yet");
+  }
+
+  function sayLearned(text, isError = false) {
+    $("learned-note").textContent = text;
+    $("learned-note").classList.toggle("error", isError);
+  }
+
+  const learnedName = () => `${creature.label}, learned ${state.world.load > 0 ? `with ${state.world.load} kg` : state.world.tilt > 0 ? "uphill" : "while it lived"}`;
+
+  // A learned brain is saved without a training: it is the trained brain and the small change it made to itself.
+  async function saveLearned() {
+    const [lane] = lanes, name = $("learned-name").value.trim() || learnedName(), { changed } = lane.sim.learned;
+    if (!(changed > 0)) return;
+    const { generation, lived, ...brain } = lane.sim.learnedBrain();
+    const text = JSON.stringify({ app: APP, version: 1, body: creature.key, kind: "learned", name, changed, generation: lane.generation || 0, brain });
+    try {
+      if (!hasList() && !await openStore()) throw new Error();
+      await writeEntry({ id: newId(), creature: creature.key, name, savedAt: Date.now(), learned: changed }, text);
+      $("learned-name").value = "";
+      sayLearned(`Saved “${name}” in My brains.`);
+    } catch { sayLearned("This browser could not save it.", true); }
+  }
+
+  // Reads a saved learned brain, or answers null if the text is something else.
+  function readLearned(text) {
+    let saved = null;
+    try { saved = JSON.parse(text); } catch { return null; }
+    if (saved?.app !== APP || saved.kind !== "learned") return null;
+    const owner = creatures.find(c => c.key === saved.body);
+    if (!owner) throw new Error("belongs to an unknown creature");
+    try {
+      const probe = new BodySim(null, { body: owner.key }), { learned } = saved.brain;
+      probe.setBrain(saved.brain);
+      if (!probe.canLearn || !Array.isArray(learned) || learned.length !== 2 || !learned.every(Number.isFinite)) throw new Error();
+      for (const list of Object.values(saved.brain)) {
+        if (typeof list === "string" && list.length >= 40 && !new Float32Array(Uint8Array.from(atob(list), c => c.charCodeAt(0)).buffer).every(Number.isFinite)) throw new Error();
+      }
+    } catch { throw new Error("was made for an older body or is damaged, so it cannot be opened here"); }
+    return { owner, brain: saved.brain, generation: Number(saved.generation) || 0, learned: Number(saved.changed) || 0 };
+  }
+
   // One sentence about the creature and where its brain comes from
   function refreshBlurb() {
     const story = lanes.length > 1 ? `Left brain: ${origin(lanes[0])}. Right brain: ${origin(lanes[1])}.`
@@ -943,6 +1109,7 @@
 
   // How the brain on stage came to be
   function origin({ brain, generation }) {
+    if (brain === "saved" && creature.brains.saved.lived) return "saved by you after it learned while it lived";
     if (brain === "saved") return `saved by you after ${count(generation)} generation${generation === 1 ? "" : "s"}`;
     if (brain === "yours") {
       const start = train.startedFrom === "random" ? "" : `started from the ${nameOf(train.startedFrom).toLowerCase()} brain and `;
@@ -1010,6 +1177,7 @@
 
   function showCreature(key) {
     if (key === creature.key) return;
+    sayLearned("");
     holdTraining();
     creature = creatures.find(c => c.key === key);
     train = creature.train;
@@ -1412,17 +1580,17 @@
 
   async function showSaved(entry, how) {
     try {
-      const save = readSnapshot(await readData(entry.id));
+      const text = await readData(entry.id), lived = readLearned(text), save = lived || readSnapshot(text);
       if (save.owner !== creature) {
         showCreature(save.owner.key);
         while (creature.restoring) await new Promise(next => setTimeout(next, 30));
         if (save.owner !== creature) return;
       }
       if (how === "watch") {
-        creature.brains.saved = { ...save.newest.brain, generation: save.newest.generation };
+        creature.brains.saved = lived ? { ...lived.brain, generation: lived.generation, lived: true } : { ...save.newest.brain, generation: save.newest.generation };
         creature.savedName = entry.name;
         delete creature.records.saved;
-        save.trainer.dispose();
+        save.trainer?.dispose();
         fillCreature();
         state.compare = false;
         showBrain("saved");
@@ -1467,8 +1635,14 @@
   // A file joins the list; the current training goes on.
   async function loadFile(file) {
     try {
-      const text = await file.text(), save = readSnapshot(text);
-      const name = file.name.replace(/\.json$/i, "").replace(/^echospike-/, "");
+      const text = await file.text(), name = file.name.replace(/\.json$/i, "").replace(/^echospike-/, ""), lived = readLearned(text);
+      if (lived) {
+        if (!hasList()) throw new Error("needs My brains, which this browser does not allow here");
+        await writeEntry({ id: newId(), creature: lived.owner.key, name, savedAt: Date.now(), learned: lived.learned }, text);
+        say("file-note", `Added “${name}”. Press Watch to see it.`);
+        return;
+      }
+      const save = readSnapshot(text);
       save.trainer.dispose();
       if (hasList()) {
         await writeEntry({ ...describe(JSON.parse(text)), id: newId(), creature: save.owner.key, name, savedAt: Date.now() }, text);
@@ -1498,7 +1672,7 @@
       const row = make("li"), title = make("div", "", "title"), does = make("div", "", "does"), owner = creatures.find(c => c.key === entry.creature);
       const { generation = 0, stages = [], byWorld = {} } = entry, name = make("span", entry.name);
       title.append(name, make("small", `${owner?.label || entry.creature}, ${new Date(entry.savedAt).toLocaleDateString("en", { day: "numeric", month: "short" })}`));
-      const story = make("p", `${count(generation)} generation${generation === 1 ? "" : "s"}${stages.length ? `: ${stageText(stages)}` : ""}${entry.unread ? ". It does not fit today's body, so it can only be kept." : ""}`);
+      const story = make("p", entry.learned !== undefined ? `Learned while it lived: synapses changed by ${(entry.learned * 100).toFixed(1)}%` : `${count(generation)} generation${generation === 1 ? "" : "s"}${stages.length ? `: ${stageText(stages)}` : ""}${entry.unread ? ". It does not fit today's body, so it can only be kept." : ""}`);
       const metres = make("p", "", "metres-in");
       for (const [world, { now }] of Object.entries(byWorld)) {
         const cell = make("span", `${world} `);
@@ -1508,7 +1682,7 @@
       let armed = 0;
       does.append(
         // A brain of an older body can only be kept, as a file or here.
-        ...(entry.unread ? [] : [link("Watch", () => showSaved(entry, "watch")), link("Train on", () => showSaved(entry, "train")), link("Copy", () => copyEntry(entry))]),
+        ...(entry.unread ? [] : [link("Watch", () => showSaved(entry, "watch")), ...(entry.learned === undefined ? [link("Train on", () => showSaved(entry, "train"))] : []), link("Copy", () => copyEntry(entry))]),
         link("Rename", () => {
           const input = make("input");
           Object.assign(input, { type: "text", value: entry.name, maxLength: 60, ariaLabel: "New name" });
@@ -1779,11 +1953,24 @@
   $("reset").addEventListener("click", () => { state.world = presetWorld({}); refresh(); });
   $("run-herd").addEventListener("click", () => {
     state.herd = !(state.herd && creature.brain === "yours" && !state.compare);
-    if (state.herd) { state.compare = false; train.look = "newest"; }
+    if (state.herd) { state.compare = false; state.learning = false; train.look = "newest"; }
     showBrain("yours");
     refresh();
   });
   choose("train-in", trainIn);
+  choose("learning", value => { if ((value === "on") !== (state.learning && !state.compare)) setLearning(value === "on"); });
+  $("try").addEventListener("click", () => {
+    state.world = presetWorld(tryWorld()[1]);
+    state.command = { speed: 1.2, turn: 0 };
+    state.paused = false;
+    const [{ brain: key }] = lanes, { learned, ...plain } = creature.brains[key] || lanes[0].weights;
+    creature.learnt[key] = { weights: creature.brains[key] || lanes[0].weights, brain: plain };   // from the start, so that the learning can be seen
+    lanes[0].passing = true;
+    setLearning(true);
+    refresh();
+  });
+  $("forget").addEventListener("click", () => { lanes[0].act("forget"); sayLearned(""); refresh(); });
+  $("learned-form").addEventListener("submit", event => { event.preventDefault(); saveLearned(); });
   $("mix").addEventListener("click", () => { toggleMix(); refresh(); });
   choose("tools", tool => { state.tool = state.tool === tool ? null : tool; });
   $("clear").addEventListener("click", () => {
@@ -1898,6 +2085,7 @@
       if (outdated()) restart();
       for (const lane of lanes) lane.draw(phase, dt);
       drawCharts();
+      if (moved) showLearning();
     },
     enter() {
       if (!started) {                               // nothing is built before the mode is first opened

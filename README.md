@@ -98,6 +98,10 @@ After a fall it gets up with a second spiking brain, using its tail as a third l
 
 <img src="assets/live_raptorup.png" width="100%" alt="The raptor rolls over its shoulder, draws its legs in and pushes itself up with the tail">
 
+**It learns while it walks.** Switch on *Learn while it lives*. The brain feels that it is slower or faster than ordered, and the 1,024 synapses that carry the ordered speed grow stronger or weaker with every step: no pause, no restart, no training run. A twin that does not learn walks beside it. In 8 unseen lives per case, 10 degrees uphill at an order of 1.2 m/s, the human covered 69% of the ordered distance without learning and 99% with it, measured from 50 to 70 s, and none fell. It learns to keep its speed, not to fall less, and in a side wind it does not help.
+
+<img src="assets/live_learn.png" width="100%" alt="The human walks uphill; the chart shows its speed error falling while that of its twin stays">
+
 **Train in one world, then in the next.** Choose where training happens (ice, moon, storm, rough ground, obstacles, or your own settings) and change it whenever you like: the brains carry on from what they know. A table shows the metres in every world so far, so you can see what was gained and what was forgotten. *Mix* trains in several worlds at once. In three runs with the dog, training on ice alone cut its walk on normal ground from 24 to 20 m on average; mixing both brought it back to 24 m, and 15 more generations on ice only to 22 m. *My brains* keeps as many named versions as you want, in your browser or as files, and any of them can be trained further.
 
 **Obstacles and loads are physical.** Logs, steps, stones and crates that can be pushed meet the whole body. The creatures cannot see them, only feel them. The human was trained with logs, steps and stones, the dog and the raptor were not: with the obstacle slider at half, the dog fell in 4 of 16 runs of 12 s and the raptor in 3. A pack of up to 20 kg sits on the back with its real mass; all three stand and walk with it.
