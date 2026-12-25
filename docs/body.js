@@ -44,6 +44,8 @@
   const box = (role, at, half, mass, more) => ({ role, shape: "box", at, half, mass, ...more });
   const muscle = (name, parent, axis, at, [lo, rest, hi], max, speed, kd, ...solids) =>
     ({ name, parent, axis, at, lo, rest, hi, max, speed, kd, solids });
+  // a muscle with a tendon beside it: spring and damping that pull towards the rest angle
+  const sprung = (spring, damp, link) => ({ ...link, spring, damp });
   const passive = (name, parent, axis, at, [lo, rest, hi], spring, damp, ...solids) =>
     ({ name, parent, axis, at, lo, rest, hi, spring, damp, solids });
 
@@ -81,34 +83,52 @@
     };
   }
 
+  // Softer muscles, two motor neurons per direction, and more sensitive balance for the animals.
+  const ANIMAL = { servo: 10, motorPool: 2, tauMuscle: 0.05 };
+  const animalScale = { lean: 0.3, spin: 2 };
+
   function dog() {
     return {
-      key: "dog", label: "Dog", blurb: "Four legs, a wide stance. The first to walk.",
-      minHeight: 0.38, nHidden: 40,
-      root: [capsule("torso", [-0.36, 0.6, 0], [0.34, 0.62, 0], 0.125, 18, { lethal: true })],
+      key: "dog", label: "Dog", blurb: "Four legs, a spine that bends, a loose tail. The first to walk.",
+      minHeight: 0.36, nHidden: 48, commands: true, geneClock: true, speeds: true, kickLink: "spine",
+      own: ANIMAL, scale: animalScale,
+      root: [capsule("pelvis", [-0.33, 0.61, 0], [-0.1, 0.61, 0], 0.115, 8.5, { lethal: true })],
       mid: [
-        muscle("neck", "root", Z, [0.42, 0.66, 0], [-0.6, 0, 0.5], 40, 8, 8,
-               capsule("neck", [0.45, 0.69, 0], [0.56, 0.82, 0], 0.06, 1.2),
-               ball("head", [0.62, 0.88, 0], 0.09, 1.6, { lethal: true }),
-               capsule("snout", [0.69, 0.87, 0], [0.78, 0.85, 0], 0.04, 0.3)),
-        muscle("tail", "root", Z, [-0.46, 0.66, 0], [-0.7, 0, 0.7], 15, 8, 3,
-               capsule("tail", [-0.48, 0.68, 0], [-0.65, 0.78, 0], 0.03, 0.4)),
-        passive("tail tip", "tail", Z, [-0.67, 0.79, 0], [-0.8, 0, 0.8], 2, 0.1,
-                capsule("tail", [-0.68, 0.8, 0], [-0.84, 0.93, 0], 0.022, 0.2)),
+        sprung(40, 3, muscle("spine turn", "root", Y, [0, 0.62, 0], [-0.4, 0, 0.4], 60, 7, 8)),
+        sprung(40, 3, muscle("spine twist", "spine turn", X, [0, 0.62, 0], [-0.35, 0, 0.35], 60, 7, 8)),
+        sprung(80, 5, muscle("spine", "spine twist", Z, [0, 0.62, 0], [-0.5, 0, 0.45], 110, 7, 14,
+               capsule("torso", [0.08, 0.62, 0], [0.33, 0.62, 0], 0.128, 10, { lethal: true }))),
+        sprung(12, 0.8, muscle("neck turn", "spine", Y, [0.4, 0.67, 0], [-0.7, 0, 0.7], 25, 8, 3)),
+        sprung(18, 1, muscle("neck", "neck turn", Z, [0.4, 0.67, 0], [-0.7, 0, 0.5], 35, 8, 5,
+               capsule("neck", [0.43, 0.7, 0], [0.54, 0.83, 0], 0.058, 1.2))),
+        sprung(5, 0.25, muscle("head", "neck", Z, [0.57, 0.87, 0], [-0.6, 0, 0.5], 12, 8, 1.2,
+               ball("head", [0.62, 0.89, 0], 0.085, 1.4, { lethal: true }),
+               capsule("snout", [0.69, 0.87, 0], [0.78, 0.85, 0], 0.04, 0.3))),
+        sprung(4, 0.15, muscle("tail", "root", Z, [-0.45, 0.66, 0], [-0.6, 0, 0.8], 12, 9, 1)),
+        sprung(3, 0.12, muscle("tail swing", "tail", Y, [-0.45, 0.66, 0], [-1, 0, 1], 12, 10, 1,
+               capsule("tail", [-0.47, 0.67, 0], [-0.61, 0.74, 0], 0.03, 0.35))),
+        passive("tail 2 swing", "tail swing", Y, [-0.63, 0.75, 0], [-0.9, 0, 0.9], 1.2, 0.08),
+        passive("tail 2", "tail 2 swing", Z, [-0.63, 0.75, 0], [-0.8, 0, 0.8], 3, 0.12,
+                capsule("tail", [-0.645, 0.76, 0], [-0.77, 0.84, 0], 0.025, 0.2)),
+        passive("tail 3 swing", "tail 2", Y, [-0.785, 0.85, 0], [-0.9, 0, 0.9], 0.4, 0.02),
+        passive("tail 3", "tail 3 swing", Z, [-0.785, 0.85, 0], [-0.8, 0, 0.8], 0.8, 0.03,
+                capsule("tail", [-0.8, 0.86, 0], [-0.9, 0.95, 0], 0.02, 0.12)),
       ],
       sided: s => [
-        muscle("shoulder", "root", Z, [0.32, 0.58, 0.15 * s], [-1, 0, 1], 80, 9, 27,
-               capsule("thigh", [0.32, 0.55, 0.15 * s], [0.28, 0.36, 0.15 * s], 0.05, 1.5)),
-        muscle("elbow", "shoulder", Z, [0.27, 0.32, 0.15 * s], [-0.5, 0, 1.4], 60, 9, 20,
-               capsule("shin", [0.275, 0.29, 0.15 * s], [0.31, 0.1, 0.15 * s], 0.036, 0.7)),
-        passive("front paw", "elbow", Z, [0.315, 0.07, 0.15 * s], [-0.6, 0, 0.6], 25, 0.8,
-                box("foot", [0.335, 0.025, 0.15 * s], [0.055, 0.025, 0.035], 0.25, { senses: ["front paw", "front paw"] })),
-        muscle("hip", "root", Z, [-0.34, 0.57, 0.14 * s], [-1, 0, 1], 90, 9, 30,
-               capsule("thigh", [-0.33, 0.53, 0.14 * s], [-0.27, 0.36, 0.14 * s], 0.06, 2)),
-        muscle("knee", "hip", Z, [-0.25, 0.32, 0.14 * s], [-1.4, 0, 0.5], 65, 9, 22,
-               capsule("shin", [-0.265, 0.29, 0.14 * s], [-0.36, 0.1, 0.14 * s], 0.038, 0.8)),
-        passive("hind paw", "knee", Z, [-0.375, 0.07, 0.14 * s], [-0.6, 0, 0.6], 25, 0.8,
-                box("foot", [-0.355, 0.025, 0.14 * s], [0.055, 0.025, 0.035], 0.25, { senses: ["hind paw", "hind paw"] })),
+        muscle("shoulder out", "spine", X, [0.32, 0.58, 0.13 * s], [-0.25, 0.02, 0.6], 60, 9, 14),
+        muscle("shoulder", "shoulder out", Z, [0.32, 0.58, 0.13 * s], [-1, 0, 1], 80, 11, 24,
+               capsule("thigh", [0.32, 0.55, 0.13 * s], [0.28, 0.36, 0.13 * s], 0.05, 1.5)),
+        muscle("elbow", "shoulder", Z, [0.27, 0.32, 0.13 * s], [-0.5, 0, 1.4], 60, 11, 18,
+               capsule("shin", [0.275, 0.29, 0.13 * s], [0.31, 0.1, 0.13 * s], 0.036, 0.7, { blocks: true })),
+        sprung(18, 0.6, muscle("wrist", "elbow", Z, [0.315, 0.07, 0.13 * s], [-0.8, 0, 0.8], 30, 11, 3.5,
+               box("foot", [0.335, 0.025, 0.13 * s], [0.06, 0.025, 0.04], 0.28, { senses: ["front heel", "front toes"] }))),
+        muscle("hip out", "root", X, [-0.3, 0.57, 0.12 * s], [-0.25, 0.02, 0.6], 70, 9, 16),
+        muscle("hip", "hip out", Z, [-0.3, 0.57, 0.12 * s], [-1, 0, 1], 90, 11, 27,
+               capsule("thigh", [-0.29, 0.53, 0.12 * s], [-0.23, 0.36, 0.12 * s], 0.06, 2)),
+        muscle("knee", "hip", Z, [-0.21, 0.32, 0.12 * s], [-1.4, 0, 0.5], 65, 11, 20,
+               capsule("shin", [-0.225, 0.29, 0.12 * s], [-0.32, 0.1, 0.12 * s], 0.038, 0.8, { blocks: true })),
+        sprung(18, 0.6, muscle("hock", "knee", Z, [-0.335, 0.07, 0.12 * s], [-0.8, 0, 0.8], 35, 11, 4,
+               box("foot", [-0.315, 0.025, 0.12 * s], [0.06, 0.025, 0.04], 0.28, { senses: ["hind heel", "hind toes"] }))),
       ],
     };
   }
@@ -320,7 +340,8 @@
     };
     const both = names => ["left", "right"].flatMap(s => names.map(n => `${s} ${n}`));
     return {
-      key: plan.key, label: plan.label, blurb: plan.blurb, ...COMMON, physSteps: plan.physSteps || COMMON.physSteps, links: out, parts, touch, pairs,
+      key: plan.key, label: plan.label, blurb: plan.blurb, ...COMMON, physSteps: plan.physSteps || COMMON.physSteps,
+      ...plan.own, scale: { ...COMMON.scale, ...plan.scale }, geneClock: !!plan.geneClock, links: out, parts, touch, pairs,
       sensors: sensors.map(s => ({ ...s, sense: senseAt(`${bare(s.name)} load`, s.side) })),
       angles: hinges.map(l => pairOf(l, bare(l.name), senseAt)),
       speeds: plan.speeds ? hinges.map(l => pairOf(l, `${bare(l.name)} speed`, senseAt)) : [],
@@ -742,7 +763,7 @@
     /* the network */
     const NI = cfg.nIn, ways = cfg.nMidWays + 2 * cfg.nSideWays, midIn = cfg.nMid, sideIn = cfg.nSided, midW = cfg.nMidWays, sideW = cfg.nSideWays;
     // constants that a brain may bring along in brain.params
-    const constants = () => ({ leak: 0, fade: 0, kick: 0, servo: 0, scale: cfg.scale, f0: 0, f1: 0, bodyFrame: false, holdClock: false });
+    const constants = () => ({ byOrder: false, leak: 0, fade: 0, kick: 0, servo: 0, scale: cfg.scale, f0: 0, f1: 0, bodyFrame: false, holdClock: false });
     let own = constants();
     function tune(params = {}) {
       const p = { ...cfg, ...params };
@@ -752,6 +773,7 @@
       own.servo = p.servo;
       own.scale = { ...cfg.scale, ...params.scale };
       [own.f0, own.f1] = p.paceClock;
+      own.byOrder = cfg.commands && (!cfg.geneClock || !!params.paceClock);
       own.holdClock = !!params.holdClock; // a stopped pacemaker keeps firing at its last phase
       own.bodyFrame = !!params.bodyFrame; // balance senses in the trunk's own frame, for a lying body
     }
@@ -959,7 +981,7 @@
       }
     }
     // The pacemaker's pace: a gene, or, in a body that takes orders, set by the ordered speed.
-    const hertz = () => (life.rising ? 0 : !cfg.commands ? life.hertz : env.speed < 0.1 ? 0 : own.f0 + own.f1 * env.speed);
+    const hertz = () => (life.rising ? 0 : !own.byOrder ? life.hertz : env.speed < 0.1 ? 0 : own.f0 + own.f1 * env.speed);
 
     function feel() {
       sense.fill(0);
@@ -1164,7 +1186,7 @@
       life.effort = cfg.effortCost * effort * dt / weight;
       life.spent += life.spikeCost + life.effort;
       // a body that takes orders counts its way in the ordered direction; the others how far their feet got
-      if (cfg.commands) life.distance += (vel[3] * cos(life.facing) + vel[5] * sin(life.facing)) * cfg.dtTick;
+      if (own.byOrder) life.distance += (vel[3] * cos(life.facing) + vel[5] * sin(life.facing)) * cfg.dtTick;
       else life.distance = feetX() - startX;
       life.tilt = atan2(sqrt(rot[1] * rot[1] + rot[7] * rot[7]), rot[4]);
       if (life.fell) return;
@@ -1191,7 +1213,7 @@
       env.pushGap = pushGap;
       env.terrain = terrain;
       calmness.on = true;
-      env.speed = cfg.commands ? cfg.lessonSpeed : 0;
+      env.speed = own.byOrder ? cfg.lessonSpeed : 0;
       reset(seed);
       if (tumble > 0 && random() < cfg.tumbles) tip(2 * Math.PI * random(), tumble * 0.44, tumble);
       while (!life.fell && life.time < lifeTime - 1e-9) tick(false);
@@ -1310,11 +1332,11 @@
   const POP_MIN = N_ELITE + 2, POP_MAX = 1000;
   const MAX_HISTORY = 4000, MAX_MILESTONES = 40, MAX_FAMILIES = 12;
   const EARLY_MILESTONES = [1, 2, 5, 10, 20, 50];
-  // Lessons: while the best tenth of a generation walks further than the second number of metres, the
-  // sideways support fades; below the first number it comes back. Without support, and past
+  // Lessons: while the best tenth of a generation walks further than SUPPORT_LESSON metres and falls in
+  // less than the first share of KICK_LESSON, the support fades; above the second share it comes back. Without support, and past
   // KICKS_FROM metres, every life has kicks from random directions, which get stronger while the best
   // tenth falls in less than the first share of its lives and weaker above the second.
-  const SUPPORT_LESSON = [2.5, 4], SUPPORT_STEP = 0.01;
+  const SUPPORT_LESSON = 4, SUPPORT_STEP = 0.01;
   const KICKS_FROM = 6, KICK_LESSON = [0.25, 0.5], KICK_STEP = 0.02, KICK_FIRST = 0.1, KICKS_TRAINED = 0.3, KICK_TOP = 0.8, KICK_GAP = [2.5, 5];
   const LIVES = 2, LIVES_KICKED = 5; // per brain and generation
   const STRIDE = 8; // numbers per life: seconds, metres, spikes, cost, fell, metres slipped, jerk, shaking
@@ -1900,7 +1922,7 @@
     advance(dist, falls) {
       const round = x => Math.round(x * 100) / 100;
       if (this.kicks === 0 && this.assist > 0) {
-        const step = dist > SUPPORT_LESSON[1] ? -SUPPORT_STEP : dist < SUPPORT_LESSON[0] ? SUPPORT_STEP : 0;
+        const step = dist > SUPPORT_LESSON && falls < KICK_LESSON[0] ? -SUPPORT_STEP : falls > KICK_LESSON[1] ? SUPPORT_STEP : 0;
         this.assist = round(Math.min(Math.max(this.assist + step, 0), this.cfg.startAssist || 1));
       } else if (this.ownKicks && this.kicks === 0) {
         if (dist > KICKS_FROM) this.kicks = KICK_FIRST;
@@ -2121,7 +2143,7 @@
       this.skills = [...(found?.skills || [])].filter(s => s !== "getup");
       if (this.canGetUp) this.skills.push("getup");
       this.commandRange = found?.commandRange || { speed: [0, 0], turn: [0, 0] };
-      const nHidden = found?.nHidden || cfg.nHidden, motorPool = found?.motorPool || 1;
+      const nHidden = found?.nHidden || cfg.nHidden, motorPool = found?.motorPool || (found ? 1 : cfg.motorPool);
       this.cfg = { ...cfg, nHidden, motorPool, nMotor: cfg.motorNames.length * motorPool,
                    motorNames: cfg.motorNames.flatMap(n => Array(motorPool).fill(n)) };
     }
@@ -2177,9 +2199,10 @@
       env.pushes = this.pushes ? 1 : 0;
       env.numb = this.throttle === "numb";
       env.assist = Math.min(Math.max(Number(this.assist) || 0, 0), 1);
-      env.speed = command.speed;
-      env.turn = command.turn;
-      env.flip = command.skill === "flip" ? 1 : 0;
+      const orders = e.own.byOrder && command; // an evolved animal takes none
+      env.speed = orders ? command.speed : 0;
+      env.turn = orders ? command.turn : 0;
+      env.flip = orders && command.skill === "flip" ? 1 : 0;
       const turn = this.floorTilt - env.tilt; // the floor cannot jump
       if (turn) e.setFloor(env.tilt + Math.min(Math.max(turn, -0.01), 0.01));
       const wasUp = !life.fell;

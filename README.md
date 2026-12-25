@@ -56,14 +56,15 @@ With its senses cut it falls at once.
 
 | 32 unseen lives of 15 s | Median distance | Falls |
 |---|---:|---:|
-| Dog, 40 generations | 25.9 m | 10 |
-| Dog, senses cut | 3.3 m | 14 |
-| Dog, one strong kick (80%) | 7.4 m | 27 |
+| Dog, 60 generations | 13.1 m | 0 |
+| Dog, senses cut | 2.1 m | 27 |
+| Dog, one 40% kick | 12.9 m | 0 |
+| Dog, one 80% kick | 12.6 m | 8 |
 | Raptor, 245 generations | 30.5 m | 6 |
 | Raptor, senses cut | 0.0 m | 32 |
 | Raptor, one strong kick (80%) | 9.0 m | 28 |
 
-This part is young. The dog still falls in about a third of its lives, and neither of the two evolved creatures withstands strong kicks yet. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
+This part is young. The dog has a bending spine, a loose neck and tail and driven paws, and met kicks of growing strength during evolution. The raptor did not: it still falls in about a fifth of its lives and does not withstand strong kicks. The two-legged raptor evolved with a sideways support that was reduced step by step; the brain shown here walks without any.
 
 ## Why metabolic SNNs?
 
