@@ -16,6 +16,14 @@ Blind agents live in a dark arena with food, hazards and obstacles. Their only s
 
 Both sides of the animation show the same unseen arena. It was chosen because the evolved champion feeds close to danger there, so it is a highlight, not an average life. The averages are [below](#results).
 
+## Play with it
+
+<img src="assets/live_ui.png" width="100%" alt="The live page: the arena on the left, energy and spikes of all 36 neurons on the right">
+
+Clone the repo and open `docs/index.html` in a browser. There is nothing to install and no server to run.
+
+Drop food, obstacles and hazards in the agent's way, scramble its hearing or make it deaf, change the price of a spike, or run generation 1 beside generation 70. The page runs the same evolved brains as the Python code; on both recorded lives it reproduces every spike.
+
 ## Why metabolic SNNs?
 
 Spikes are expensive in real brains. In most simulated ones they are free, so nothing stops a network from firing constantly.
@@ -118,6 +126,8 @@ src/snn.py         LIF population, batched over genomes and arenas
 src/env.py         arena, sonar, energy, rollout; every constant is in Config
 src/evolve.py      genetic algorithm
 src/visualize.py   GIF and figures
+docs/              live page: open index.html
+tools/             exports the evolved brains to the live page
 runs/              histories, champion brains, traces and summary.json from the run above
 ```
 
