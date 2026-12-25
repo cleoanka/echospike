@@ -24,6 +24,12 @@ Clone the repo and open `docs/index.html` in a browser. There is nothing to inst
 
 Drop food, obstacles and hazards in the agent's way, scramble its hearing or make it deaf, change the price of a spike, or run generation 1 beside generation 70. The page runs the same evolved brains as the Python code; on both recorded lives it reproduces every spike.
 
+**Train your own.** Press *Start training* and evolution runs in your browser for as long as you let it, starting from random brains or from an evolved one. The arena shows your newest champion at each new life, and the chart scores it in 64 arenas it never trained in. Progress is kept in the browser and can be saved to a file. Results differ from run to run.
+
+<img src="assets/live_train.png" width="100%" alt="Training in the browser: food eaten in unseen arenas rises while the firing rate of the population falls">
+
+The coloured families, which show whose descendants are taking over, are inspired by [evrim](https://github.com/SelmanBoray/evrim).
+
 ## Why metabolic SNNs?
 
 Spikes are expensive in real brains. In most simulated ones they are free, so nothing stops a network from firing constantly.
