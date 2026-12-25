@@ -52,7 +52,7 @@ With its senses cut it falls at once.
 
 <img src="assets/live_getup.png" width="100%" alt="From lying on the ground to standing in about three seconds: roll over, prop on an arm, lunge, stand">
 
-**The dog has both kinds of brain.** The default one was trained like the human, with rewards for a foot path and an order of footfalls but no recorded animal movement; it follows speed orders up to 3.5 m/s and turns. In 48 unseen runs per case it never fell undisturbed, and stayed up after an 80% kick in 100% at 1.2 m/s and 94% at 3 m/s. It cannot get up after a fall yet, and its back is still stiffer than a real dog's. The evolved one stays selectable.
+**The dog has both kinds of brain.** The default one was trained like the human, with rewards for a foot path and an order of footfalls but no recorded animal movement; it follows speed orders up to 3.5 m/s and turns. In 48 unseen runs per case it never fell undisturbed, and stayed up after an 80% kick in 100% at 1.2 m/s and 94% at 3 m/s, after a full one in 96% and 81%. Its spine, neck and tail move with the stride. It cannot get up after a fall yet. The evolved one stays selectable.
 
 <img src="assets/live_human.png" width="100%" alt="Four moments of the human walking: heel lifts, leg swings, arms swing against the legs">
 
