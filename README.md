@@ -38,16 +38,19 @@ Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Ti
 
 **The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (3 m/s), steer it, and kick it.
 
-| Human, 104 unseen runs each | Still up 5 s after the kick |
+| Human, 56 unseen runs each | Still up 5 s after the kick |
 |---|---:|
-| Walking 1.2 m/s, 40% kick | 98% |
-| Walking 1.2 m/s, 80% kick | 81% |
+| Walking 1.2 m/s, 40% kick | 100% |
+| Walking 1.2 m/s, 80% kick | 88% |
 | Running 2.5 m/s, 80% kick | 100% |
-| Running 2.5 m/s, 100% kick (1.2 m/s of sudden speed) | 91% |
 
-Left alone it did not fall in 624 runs of 20 s between 0.5 and 3 m/s. With its senses cut it falls at once.
+With its senses cut it falls at once.
 
 <img src="assets/live_kick.png" width="100%" alt="A sideways kick while walking: the arms fly out, the legs cross, and a wide step catches the fall">
+
+**It gets up again.** When a kick does bring it down, it goes limp for a moment and then gets up by itself, or waits for you to press *Get up*. A second spiking brain does this, with muscles and ground contact only. In 104 unseen falls it stood again within 6 s in 96% (median 2.8 s), and in 83% it then walked on for 5 s without falling again. An upward help force was used early in its training and faded to zero.
+
+<img src="assets/live_getup.png" width="100%" alt="From lying on the ground to standing in about three seconds: roll over, prop on an arm, lunge, stand">
 
 <img src="assets/live_human.png" width="100%" alt="Four moments of the human walking: heel lifts, leg swings, arms swing against the legs">
 
