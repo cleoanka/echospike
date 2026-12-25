@@ -36,7 +36,7 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 **Play** lets you steer the human, the dog or the raptor yourself: W, A, S and D to walk and turn, Shift to run, G to get up, F for a backflip (human), K to kick yourself. Your keys only give orders for speed and direction; the spiking brain moves the muscles and keeps the balance.
 
-<img src="assets/live_play.png" width="100%" alt="Play mode: the human runs at 3.8 m/s, with the keys shown on the stage">
+<img src="assets/live_play.png" width="100%" alt="Play mode: the human runs, with the keys shown on the stage">
 
 Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures the fitness rewards distance, minus a price for spikes and muscle effort. Kick the creature, put it on ice, on the moon or in a storm, load its back, or evolve your own: from random brains, or from a trained one that you harden against kicks and bumps. The herd view runs the best of a generation together.
 
