@@ -52,7 +52,7 @@
 
   const state = {
     compare: false, pushes: false, senses: "normal", support: true, strength: 0.4, world: {}, autoGetUp: true, camera: "behind", mouse: "kick", tool: null, placed: [],
-    speed: 1, paused: false, tab: "watch", command: null, herd: false, learning: false,
+    speed: 1, paused: false, tab: "watch", command: null, herd: false, learning: false, tour: null,
   };
 
   // Every slider of the world: its key is also the name of the setting in the body, except for the tilt.
@@ -189,9 +189,11 @@
         this.name = `${train.look === "best" ? "Your best brain" : this.name}, generation ${count(generation)}`;
       }
       // It goes on with what it learned in earlier tries. A replay starts as the record did, and a comparison as it was trained.
-      const learnt = creature.learnt[this.brain];
-      this.start = record ? record.life.start : learnt?.weights === weights && !state.compare ? learnt.brain : weights;
-      this.sim.setBrain(this.start);
+      const learnt = creature.learnt[this.brain], known = learnt?.weights === weights && !state.compare;
+      const same = known && !record && !this.passing && this.owner === creature && this.key === this.brain;   // it is still in there
+      this.start = record ? record.life.start : known ? learnt.brain : weights;
+      this.meetings = !record && known ? learnt.meetings : {};
+      if (!same) this.sim.setBrain(this.start);
       this.weights = weights;
       this.owner = creature;
       this.key = this.brain;
@@ -203,7 +205,41 @@
     // Keeps what the brain on stage has learned while it lived.
     remember() {
       if (!this.owner || this.passing || !this.sim.canLearn) return;
-      this.owner.learnt[this.key] = { weights: this.weights, brain: this.sim.learnedBrain() };
+      this.owner.learnt[this.key] = { weights: this.weights, brain: this.sim.learnedBrain(), meetings: this.meetings };
+    }
+
+    // The page gives a new memory the name of the world on stage, and notes how well each one did after a change:
+    // metres per second off the ordered speed, on average from 5 to 15 s after it.
+    watchMemories() {
+      const { sim } = this, { learned, state: now } = sim, { event, memories } = learned, order = sim.command.speed;
+      const world = JSON.stringify(state.world);
+      if (world !== this.lastWorld) {
+        this.meeting = this.lastWorld && Math.abs(order) >= 0.3 ? { ticks: 0, order, falls: now.falls, sum: 0, at: 0, off: null, noticed: false } : null;
+        this.lastWorld = world;
+      }
+      const m = this.meeting;
+      if (event !== this.lastEvent) {
+        this.lastEvent = event;
+        if (event?.type === "new") {
+          const label = worldLabel(), taken = memories.map(({ name }) => name);
+          let name = label;
+          for (let n = 2; taken.includes(name); n++) name = `${label} ${n}`;
+          sim.nameMemory(event.id, name);
+          delete this.meetings[event.id];
+        }
+        if (m && event) m.noticed = true;
+      }
+      if (!m) return;
+      if (now.down || now.falls !== m.falls || sim.held || order !== m.order) { this.meeting = null; return; }
+      const piece = 5 / this.cfg.dtTick;
+      if (++m.ticks % piece === 0 && m.ticks <= 3 * piece) {
+        if (m.ticks > piece) m.sum += Math.abs(Math.abs(order) - Math.abs(now.distance - m.at) / 5) / 2;
+        m.at = now.distance;
+        if (m.ticks === 3 * piece) m.off = m.sum;
+      }
+      if (m.off === null || !m.noticed) return;
+      (this.meetings[learned.current] ||= []).push(m.off);   // it may try another memory first
+      this.meeting = null;
     }
 
     canLearn() { return this.sim.canLearn && this.sim.commandRange.speed[1] > 0; }   // an untrained brain has no speed to keep
@@ -249,6 +285,10 @@
       if (state.herd && !record && !state.compare && this.brain === "yours") this.gatherHerd();
       if (this.learns() && !record && !state.compare) this.addTwin();
       this.curve = [];
+      this.lastWorld = JSON.stringify(state.world);
+      this.lastEvent = this.sim.learned.event;
+      this.meeting = null;
+      if (this.sim.learned.memories.length) this.sim.nameMemory(0, "plain");
       this.showName();
       this.view.forget();
       this.previous = BodyView.snapshot(this.sim);
@@ -301,7 +341,7 @@
       else if (what === "erase") sim.removeObstacle(value);
       else if (what === "move") sim.moveObstacle(value.index, value.x, value.z);
       else if (what === "clear") sim.clearObstacles();
-      else if (what === "forget") sim.forget();
+      else if (what === "forget") { sim.forget(); sim.nameMemory(0, "plain"); }
     }
 
     // Everything the visitor does goes through here. During a replay it takes over from the recording.
@@ -357,6 +397,7 @@
         other.dim = other.sim.state.alive || other.sim.state.recovering ? 0 : 0.35;
       }
       if (this.over) return;
+      if (this.sim.learning) this.watchMemories();
       if (this.twin() && this.ticks % CURVE_STEP === 0) {
         this.curve.push([this.sim.state.time, this.sim.learned.error, this.twin().learned.error]);
         if (this.curve.length * CURVE_STEP * this.cfg.dtTick > CURVE) this.curve.shift();
@@ -368,7 +409,8 @@
       if (this.history.length > RASTER) this.history.shift();
       this.paintTick(frame, this.ticks++);
       const { records } = creature, { distance } = this.sim.state;
-      if (!this.replaying && !this.grabbed && distance > (records[this.brain]?.distance || 0)) {
+      // While it learns, a life also depends on what the brain rehearses for itself, so it cannot be repeated exactly.
+      if (!this.replaying && !this.grabbed && !this.sim.learning && distance > (records[this.brain]?.distance || 0)) {
         records[this.brain] = { distance, x: this.sim.com[0], ticks: this.ticks, life: this.life };
       }
       this.path.push(distance);
@@ -974,9 +1016,52 @@
 
   /* ---------- learning while it lives ---------- */
 
-  // The world of the Try it button: one in which each creature, as it was trained, clearly misses its speed without falling.
-  const UPHILL = ["uphill", { tilt: 10 }], TRY = { human: UPHILL, raptor: UPHILL, dog: ["20 kg", { load: 20 }] };
-  const tryWorld = () => TRY[creature.key] || UPHILL;
+  // What the page calls the world on stage. The brain has no names, it only feels a difference.
+  function worldLabel() {
+    const preset = PRESETS.find(([, , changes]) => inWorld(changes));
+    if (preset) return preset[0] === "normal" ? "plain" : preset[1].toLowerCase();
+    const says = {
+      tilt: v => (v > 0 ? "uphill" : "downhill"), gravity: v => (v > creature.cfg.gravity ? "heavy" : "light"), load: v => `${v} kg`, wind: () => "wind",
+      strength: v => (v < 1 ? "weak muscles" : "strong muscles"), friction: v => (v < 1 ? "slippery" : "more grip"),
+    };
+    return WORLD.filter(({ key, value }) => Math.abs(state.world[key] - value) > 1e-6)
+      .map(({ key, label }) => (says[key] ? says[key](state.world[key]) : label.toLowerCase())).join(" + ");
+  }
+
+  // The Try it button: plain ground and uphill, twice, so that the second meeting can be seen. As steep as each creature
+  // walks without falling. The seconds are enough to notice the change and to learn.
+  const SLOPE = { human: 9, raptor: 10, dog: 7 };
+  const TOUR = [["plain", 30], ["uphill", 45], ["plain again", 30], ["uphill again", 45]];
+  const tourWorld = step => presetWorld(step % 2 ? { tilt: SLOPE[creature.key] || 7 } : {});
+  const tourSees = () => JSON.stringify([state.world, state.command, creature.key, creature.brain, state.learning, state.compare]);
+
+  function startTour() {
+    state.world = tourWorld(0);
+    state.command = { speed: 1.2, turn: 0 };
+    state.paused = false;
+    const key = creature.brain === "gen1" ? creature.best : creature.brain, brain = creature.brains[key] || lanes[0].weights, { learned, ...plain } = brain;
+    creature.learnt[key] = { weights: brain, brain: learned ? plain : brain, meetings: {} };   // from the start, so that the learning can be seen
+    lanes[0].passing = true;
+    setLearning(true);
+    state.tour = { step: -1, left: 0, life: lanes[0].life };
+    refresh();
+    state.tour.sees = tourSees();
+  }
+
+  // One tick of the tour. It waits until the brain knows plain ground, and ends when the visitor changes something.
+  function followTour() {
+    const { tour } = state, [lane] = lanes;
+    if (!tour || tour.done) return;
+    if (tour.sees !== tourSees() || tour.life !== lane.life) { state.tour = null; return; }
+    if (tour.step < 0 && !lane.sim.learned.canRemember) return;
+    if (tour.step >= 0 && (tour.left -= lane.cfg.dtTick) > 0) return;
+    if (++tour.step === TOUR.length) { tour.done = true; return; }
+    if (tour.step === 0 && state.speed < 2) state.speed = 2;
+    tour.left = TOUR[tour.step][1];
+    state.world = tourWorld(tour.step);
+    refresh();
+    tour.sees = tourSees();
+  }
 
   const canLearn = () => Boolean(lanes[0]?.canLearn());
 
@@ -984,7 +1069,6 @@
     const able = canLearn();
     $("learning-box").hidden = $("tab-learn").hidden = !able;
     if (!able && state.tab === "learn") state.tab = "watch";
-    $("try").textContent = `Try it: ${tryWorld()[0]}`;
     press("learning", value => (value === "on") === (state.learning && !state.compare));
     showLearning();
   }
@@ -1004,18 +1088,44 @@
     const [lane] = lanes, { sim, curve } = lane, twin = lane.twin(), { learned } = sim;
     const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
     const speed = value => value.toFixed(2).replace("-0.00", "0.00");
+    const { tour } = state, { event, memories, current } = learned, fresh = event && sim.state.time - event.time < 6 && sim.state.time >= event.time;
     const ordered = Math.abs(sim.command.speed) >= 0.3;
     set("learn-state", state.compare ? "Off while two brains are compared." : !state.learning ? "Learning is off." : lane.replaying ? "Replay of the record."
+      : fresh ? (event.type === "new" ? "This feels new: it opened a memory." : "It recognised this and took back what it had learned.")
+      : !learned.canRemember ? "Getting ready: it is learning how plain ground feels." : learned.checking && learned.active ? "Something feels different."
       : learned.active ? "It is learning now." : sim.state.down ? "It pauses until it stands again." : !ordered ? "It pauses while it stands. Order it to walk." : "It pauses for a few seconds after a start, a new order or a fall.");
-    const lead = twin ? sim.state.distance - twin.state.distance : 0;   // it soon walks out of the picture
-    set("lead", Math.abs(lead) >= 0.5 ? `The twin is ${Math.abs(lead).toFixed(1)} m ${lead > 0 ? "behind" : "ahead"}.` : "");
+    set("lead", !tour ? "" : tour.done ? "The tour is over." : tour.step < 0 ? "The tour starts then."
+      : `Tour ${tour.step + 1} of ${TOUR.length}: ${TOUR[tour.step][0]}, ${Math.ceil(tour.left)} s.`);
     set("error-own", speed(learned.error));
     set("error-twin", twin ? speed(twin.learned.error) : "–");
-    set("changed", `${(learned.changed * 100).toFixed(1)}%`);
-    set("changed-hint", `On average, against the brain it was trained with. ${count(2 * lane.cfg.nHidden)} synapses that carry the ordered speed can change. A fall undoes part of it.`);
-    $("forget").disabled = $("learned-save").disabled = !(learned.changed > 0);
+    showMemories(memories, current, lane.meetings);
+    $("forget").disabled = $("learned-save").disabled = !(learned.changed > 0 || memories.length > 1);
     $("learned-name").placeholder = learnedName();
     drawCurves(curve);
+  }
+
+  // A card for each memory: its name, how well it did at the first and the second meeting, and how far its synapses changed.
+  function showMemories(memories, current, meetings) {
+    const box = $("memories");
+    while (box.children.length > memories.length) box.lastChild.remove();
+    while (box.children.length < memories.length) {
+      const card = document.createElement("li");
+      card.innerHTML = `<b></b><span>1st time <i></i></span><span>2nd time <i></i></span><small></small>`;
+      box.append(card);
+    }
+    box.classList.toggle("many", memories.length > 3);
+    memories.forEach(({ id, name, changed }, n) => {
+      const card = box.children[n], [title, first, second, note] = [card.querySelector("b"), ...card.querySelectorAll("i"), card.querySelector("small")];
+      const met = meetings[id] || [], back = id === 0 ? 0 : 1, off = value => (value === undefined ? "–" : value.toFixed(2));
+      const put = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+      if (id === current && !card.classList.contains("now")) box.scrollTop = card.offsetTop - box.offsetTop;
+      card.classList.toggle("now", id === current);
+      card.toggleAttribute("aria-current", id === current);
+      put(title, name || "no name");
+      put(first, id === 0 ? "in training" : off(met[0]));
+      put(second, off(met[back]));
+      put(note, `synapses ${(changed * 100).toFixed(1)}% changed`);
+    });
   }
 
   // How much slower than ordered the learner and its twin feel, over the last minute
@@ -1066,17 +1176,20 @@
     $("learned-note").classList.toggle("error", isError);
   }
 
-  const learnedName = () => `${creature.label}, learned ${state.world.load > 0 ? `with ${state.world.load} kg` : state.world.tilt > 0 ? "uphill" : "while it lived"}`;
+  const learnedName = () => {
+    const names = lanes[0].sim.learned.memories.map(({ name }) => name).filter(name => name && name !== "plain");
+    return `${creature.label}, knows ${names.length > 3 ? `${names.length} worlds` : names.join(", ") || "plain ground"}`;
+  };
 
   // A learned brain is saved without a training: it is the trained brain and the small change it made to itself.
   async function saveLearned() {
-    const [lane] = lanes, name = $("learned-name").value.trim() || learnedName(), { changed } = lane.sim.learned;
-    if (!(changed > 0)) return;
+    const [lane] = lanes, name = $("learned-name").value.trim() || learnedName(), { changed, memories } = lane.sim.learned;
+    if (!(changed > 0) && memories.length < 2) return;
     const { generation, lived, ...brain } = lane.sim.learnedBrain();
-    const text = JSON.stringify({ app: APP, version: 1, body: creature.key, kind: "learned", name, changed, generation: lane.generation || 0, brain });
+    const text = JSON.stringify({ app: APP, version: 1, body: creature.key, kind: "learned", name, changed, generation: lane.generation || 0, meetings: lane.meetings, brain });
     try {
       if (!hasList() && !await openStore()) throw new Error();
-      await writeEntry({ id: newId(), creature: creature.key, name, savedAt: Date.now(), learned: changed }, text);
+      await writeEntry({ id: newId(), creature: creature.key, name, savedAt: Date.now(), learned: changed, memories: memories.map(m => m.name) }, text);
       $("learned-name").value = "";
       sayLearned(`Saved “${name}” in My brains.`);
     } catch { sayLearned("This browser could not save it.", true); }
@@ -1090,14 +1203,24 @@
     const owner = creatures.find(c => c.key === saved.body);
     if (!owner) throw new Error("belongs to an unknown creature");
     try {
-      const probe = new BodySim(null, { body: owner.key }), { learned } = saved.brain;
+      const probe = new BodySim(null, { body: owner.key }), { learned, ...born } = saved.brain, check = ok => { if (!ok) throw new Error(); };
+      const numbers = (list, length) => Array.isArray(list) && list.length === length && list.every(Number.isFinite);
+      probe.setBrain(born);
+      check(probe.canLearn);
+      if (Array.isArray(learned)) check(numbers(learned, 2));       // saved before there were memories
+      else {
+        const feels = probe.cfg.angles?.length ?? learned.memories[0].feel.length;
+        check(learned.memories.length > 0 && learned.memories.length <= 12 && learned.memories.some(m => m.id === learned.current));
+        for (const m of learned.memories) check(Number.isInteger(m.id) && m.id >= 0 && numbers(m.gain, 2) && numbers(m.feel, feels) && Number.isFinite(m.seconds) && Number.isInteger(m.visits) && typeof m.name === "string" && m.name.length <= 80);
+      }
       probe.setBrain(saved.brain);
-      if (!probe.canLearn || !Array.isArray(learned) || learned.length !== 2 || !learned.every(Number.isFinite)) throw new Error();
       for (const list of Object.values(saved.brain)) {
         if (typeof list === "string" && list.length >= 40 && !new Float32Array(Uint8Array.from(atob(list), c => c.charCodeAt(0)).buffer).every(Number.isFinite)) throw new Error();
       }
     } catch { throw new Error("was made for an older body or is damaged, so it cannot be opened here"); }
-    return { owner, brain: saved.brain, generation: Number(saved.generation) || 0, learned: Number(saved.changed) || 0 };
+    const meetings = Object.fromEntries(Object.entries(saved.meetings || {}).map(([id, met]) => [id, (Array.isArray(met) ? met : []).filter(Number.isFinite)]));
+    const names = saved.brain.learned.memories?.map(m => m.name);
+    return { owner, brain: saved.brain, generation: Number(saved.generation) || 0, learned: Number(saved.changed) || 0, meetings, names };
   }
 
   // One sentence about the creature and where its brain comes from
@@ -1588,6 +1711,8 @@
       }
       if (how === "watch") {
         creature.brains.saved = lived ? { ...lived.brain, generation: lived.generation, lived: true } : { ...save.newest.brain, generation: save.newest.generation };
+        if (lived) creature.learnt.saved = { weights: creature.brains.saved, brain: creature.brains.saved, meetings: lived.meetings };
+        for (const lane of made) if (lane.key === "saved") lane.passing = true;   // what is on stage does not belong to this brain
         creature.savedName = entry.name;
         delete creature.records.saved;
         save.trainer?.dispose();
@@ -1638,7 +1763,7 @@
       const text = await file.text(), name = file.name.replace(/\.json$/i, "").replace(/^echospike-/, ""), lived = readLearned(text);
       if (lived) {
         if (!hasList()) throw new Error("needs My brains, which this browser does not allow here");
-        await writeEntry({ id: newId(), creature: lived.owner.key, name, savedAt: Date.now(), learned: lived.learned }, text);
+        await writeEntry({ id: newId(), creature: lived.owner.key, name, savedAt: Date.now(), learned: lived.learned, memories: lived.names }, text);
         say("file-note", `Added “${name}”. Press Watch to see it.`);
         return;
       }
@@ -1672,7 +1797,7 @@
       const row = make("li"), title = make("div", "", "title"), does = make("div", "", "does"), owner = creatures.find(c => c.key === entry.creature);
       const { generation = 0, stages = [], byWorld = {} } = entry, name = make("span", entry.name);
       title.append(name, make("small", `${owner?.label || entry.creature}, ${new Date(entry.savedAt).toLocaleDateString("en", { day: "numeric", month: "short" })}`));
-      const story = make("p", entry.learned !== undefined ? `Learned while it lived: synapses changed by ${(entry.learned * 100).toFixed(1)}%` : `${count(generation)} generation${generation === 1 ? "" : "s"}${stages.length ? `: ${stageText(stages)}` : ""}${entry.unread ? ". It does not fit today's body, so it can only be kept." : ""}`);
+      const story = make("p", entry.learned !== undefined ? `Learned while it lived${entry.memories?.length > 1 ? `. Memories: ${entry.memories.join(", ")}` : `: synapses changed by ${(entry.learned * 100).toFixed(1)}%`}` : `${count(generation)} generation${generation === 1 ? "" : "s"}${stages.length ? `: ${stageText(stages)}` : ""}${entry.unread ? ". It does not fit today's body, so it can only be kept." : ""}`);
       const metres = make("p", "", "metres-in");
       for (const [world, { now }] of Object.entries(byWorld)) {
         const cell = make("span", `${world} `);
@@ -1959,17 +2084,8 @@
   });
   choose("train-in", trainIn);
   choose("learning", value => { if ((value === "on") !== (state.learning && !state.compare)) setLearning(value === "on"); });
-  $("try").addEventListener("click", () => {
-    state.world = presetWorld(tryWorld()[1]);
-    state.command = { speed: 1.2, turn: 0 };
-    state.paused = false;
-    const [{ brain: key }] = lanes, { learned, ...plain } = creature.brains[key] || lanes[0].weights;
-    creature.learnt[key] = { weights: creature.brains[key] || lanes[0].weights, brain: plain };   // from the start, so that the learning can be seen
-    lanes[0].passing = true;
-    setLearning(true);
-    refresh();
-  });
-  $("forget").addEventListener("click", () => { lanes[0].act("forget"); sayLearned(""); refresh(); });
+  $("try").addEventListener("click", startTour);
+  $("forget").addEventListener("click", () => { lanes[0].act("forget"); lanes[0].meetings = {}; state.tour = null; sayLearned(""); refresh(); });
   $("learned-form").addEventListener("submit", event => { event.preventDefault(); saveLearned(); });
   $("mix").addEventListener("click", () => { toggleMix(); refresh(); });
   choose("tools", tool => { state.tool = state.tool === tool ? null : tool; });
@@ -2077,7 +2193,10 @@
     frame(now, dt) {
       if (!state.paused) phase += dt * state.speed / lanes[0].cfg.dtTick;
       const moved = phase >= 1;
-      for (; phase >= 1; phase -= 1) for (const lane of lanes) lane.advance();
+      for (; phase >= 1; phase -= 1) {
+        for (const lane of lanes) lane.advance();
+        followTour();
+      }
       if (moved) for (const lane of lanes) if (!lane.over) lane.readouts();
       $("flip").disabled = !lanes.some(lane => lane.freeToFlip());
       $("getup").disabled = !lanes.some(lane => lane.isDown() && lane.sim.state.skill !== "getup");

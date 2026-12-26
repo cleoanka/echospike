@@ -8,7 +8,7 @@
 <meta name="description" content="Watch evolved spiking neural networks look for food by sonar or walk on jointed legs, steer them yourself, change their world, and train your own.">
 <title>echospike live</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Ccircle cx='10' cy='16' r='4' fill='%23f4f1ff'/%3E%3Cpath d='M17 9a10 10 0 0 1 0 14M22 5a16 16 0 0 1 0 22' fill='none' stroke='%2338c6ff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 
@@ -149,12 +149,12 @@
       <button type="button" class="btn" id="b-compare" aria-pressed="false"></button>
     </div>
     <div class="field learning" id="b-learning-box" hidden>
-      <span id="b-learning-label">Learn while it lives</span>
+      <span id="b-learning-label">Learn<span> while it lives</span></span>
       <div class="seg" role="group" aria-labelledby="b-learning-label" id="b-learning">
         <button type="button" data-value="off">Off</button>
         <button type="button" data-value="on">On</button>
       </div>
-      <button type="button" class="btn" id="b-try">Try it</button>
+      <button type="button" class="btn" id="b-try">Try it<span>: uphill, twice</span></button>
     </div>
     <p class="hint" id="b-brain-hint"></p>
     <div class="field playback">
@@ -303,7 +303,7 @@
       </figure>
     </section>
     <section id="b-learn" class="learn-panel" role="tabpanel" aria-labelledby="b-tab-learn">
-      <p>Its brain learns to keep the ordered speed, for example uphill or with a load. The blue twin beside it lives the same life, but does not learn.</p>
+      <p>Its brain learns to keep the ordered speed, for example uphill or with a load, and keeps a memory for each situation. The blue twin lives the same life, but does not learn.</p>
       <p class="learn-state"><span id="b-learn-state"></span> <span class="lead" id="b-lead"></span></p>
       <figure class="chart slower">
         <figcaption class="row"><span>Slower than ordered, m/s</span><small>as each one feels it; below 0 it is too fast</small></figcaption>
@@ -314,9 +314,9 @@
         <div class="plot"><canvas role="img" id="b-error-chart"></canvas></div>
       </figure>
       <div>
-        <div class="row"><span>Its synapses have changed by</span></div>
-        <p class="metres" id="b-changed"></p>
-        <p class="hint" id="b-changed-hint"></p>
+        <h2 class="row"><span>Its memories</span><small>one for each kind of ground or body it has felt</small></h2>
+        <ul class="memories" id="b-memories"></ul>
+        <p class="hint">m/s off its speed, 5 to 15 s after the change. The names are ours: the brain only feels that something is different.</p>
       </div>
       <form class="keep-form" id="b-learned-form">
         <label for="b-learned-name">Save what it has learned</label>
@@ -539,18 +539,18 @@ if (location.protocol.startsWith("http")) fetch(location.pathname, { cache: "no-
   if (newest && mine && newest !== mine && !location.search.includes(`v=${newest}`)) location.replace(`${location.pathname}?v=${newest}${location.hash}`);
 }).catch(() => { /* offline: this copy works */ });
 </script>
-<script src="brains.js?v=10"></script>
-<script src="sim.js?v=10"></script>
-<script src="train.js?v=10"></script>
-<script src="ui.js?v=10"></script>
-<script src="body-brains.js?v=10"></script>
-<script src="body.js?v=10"></script>
-<script src="view3d.js?v=10"></script>
-<script src="human-brain.js?v=10"></script>
-<script src="dog-brain.js?v=10"></script>
-<script src="raptor-brain.js?v=10"></script>
-<script src="ui-body.js?v=10"></script>
-<script src="play-scene.js?v=10"></script>
-<script src="ui-play.js?v=10"></script>
+<script src="brains.js?v=11"></script>
+<script src="sim.js?v=11"></script>
+<script src="train.js?v=11"></script>
+<script src="ui.js?v=11"></script>
+<script src="body-brains.js?v=11"></script>
+<script src="body.js?v=11"></script>
+<script src="view3d.js?v=11"></script>
+<script src="human-brain.js?v=11"></script>
+<script src="dog-brain.js?v=11"></script>
+<script src="raptor-brain.js?v=11"></script>
+<script src="ui-body.js?v=11"></script>
+<script src="play-scene.js?v=11"></script>
+<script src="ui-play.js?v=11"></script>
 </body>
 </html>

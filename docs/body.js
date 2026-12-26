@@ -405,6 +405,8 @@
 
   /* ---------------------------------------------------------------- physics and brain of one body */
 
+  const FADE = Math.exp(-0.02 / 0.06); // of the spike counts from which a body foresees its joints, per tick
+
   // Runs in the page and, as source text, inside the workers, so it uses nothing from outside.
   // It allocates nothing per step.
   function makeEngine(cfg) {
@@ -1229,7 +1231,7 @@
     /* the network */
     const NI = cfg.nIn, ways = cfg.nMidWays + 2 * cfg.nSideWays, midIn = cfg.nMid, sideIn = cfg.nSided, midW = cfg.nMidWays, sideW = cfg.nSideWays;
     // constants that a brain may bring along in brain.params
-    const constants = () => ({ byOrder: false, leak: 0, fade: 0, kick: 0, servo: 0, scale: cfg.scale, f0: 0, f1: 0, bodyFrame: false, holdClock: false });
+    const constants = () => ({ byOrder: false, leak: 0, fade: 0, kick: 0, servo: 0, scale: cfg.scale, f0: 0, f1: 0, bodyFrame: false, holdClock: false, turnClock: false });
     let own = constants();
     function tune(params = {}) {
       const p = { ...cfg, ...params };
@@ -1241,6 +1243,7 @@
       [own.f0, own.f1] = p.paceClock;
       own.byOrder = cfg.commands && (!cfg.geneClock || !!params.paceClock);
       own.holdClock = !!params.holdClock; // a stopped pacemaker keeps firing at its last phase
+      own.turnClock = !!params.turnClock; // the pacemaker also runs for turning on the spot
       own.bodyFrame = !!params.bodyFrame; // balance senses in the trunk's own frame, for a lying body
     }
     tune();
@@ -1459,7 +1462,7 @@
       }
     }
     // The pacemaker's pace: a gene, or, in a body that takes orders, set by the ordered speed.
-    const hertz = () => (life.rising ? 0 : !own.byOrder ? life.hertz : abs(env.speed) < 0.1 ? 0 : own.f0 + own.f1 * abs(env.speed));
+    const hertz = () => (life.rising ? 0 : !own.byOrder ? life.hertz : abs(env.speed) < 0.1 && !(own.turnClock && abs(env.turn) >= 0.1) ? 0 : own.f0 + own.f1 * abs(env.speed));
 
     function feel() {
       sense.fill(0);
@@ -1695,16 +1698,96 @@
        with a load, uphill or with weak muscles. It learns nothing during a start, a new order, a flip or a
        fall, and a fall undoes part of what was learned, because more push is what often leads to it. */
     const HABIT = { rate: 0.17, fade: 0.003, most: 0.7, every: 0.5, smooth: 1, warm: 3, slowest: 0.3, undo: 0.6, sore: 4 };
-    const habit = { gain: [0, 0], born: null, error: 0, resting: 0, ordered: 0, sum: 0, n: 0, mean: 0, seconds: 0 };
+    const habit = { gain: [0, 0], born: null, error: 0, resting: 0, ordered: 0, sum: 0, n: 0, mean: 0, seconds: 0,
+                    normal: null, places: [], now: 0, nextId: 1, checking: false, event: null };
+    /* One memory per situation. From its own hidden spikes the body foresees how each joint should feel, as it
+       does on plain ground (habit.normal, see rehearse below). The lasting differences tell one situation from
+       another: if they fit a known one better than the present one, that memory takes over; if they are steady
+       and fit none, a new memory opens. The first memory is plain ground. The brain has no names for them. */
+    const PLACE = { near: 2.3, steady: 0.9, better: 0.4, sure: 1, follow: 0.03, quick: 0.4, slow: 0.2, first: 8, most: 12 };
+    const NA = cfg.angles.length, surprise = new Float64Array(NA), quick = new Float64Array(NA), slow = new Float64Array(NA);
+    const before = []; // the gains of the last seconds, because a change is noticed late
+    let trace = new Float64Array(0), looks = 0, doubt = 0;
+    const place = (id, gain = [0, 0], feel = new Float64Array(NA), rest = {}) => ({ name: "", seconds: 0, visits: 1, ...rest, id, gain: [...gain], feel: Float64Array.from(feel) });
+    const apart = (a, b) => {
+      let sum = 0;
+      for (let n = 0; n < NA; n++) sum += ((a[n] - b[n]) / habit.normal.noise[n]) ** 2;
+      return sqrt(sum / NA);
+    };
+    // A fading count of the spikes of each hidden neuron, and a 1 at the end.
+    function remember(trace) {
+      const { H, hidSpk } = net;
+      for (let j = 0; j < H; j++) {
+        let count = 0;
+        for (let t = 0; t < T; t++) count += hidSpk[t * H + j];
+        trace[j] = trace[j] * FADE + count;
+      }
+      trace[H] = 1;
+    }
+    function compare() { // in every tick: foreseen minus felt
+      const { weights } = habit.normal, { H } = net;
+      if (trace.length !== H + 1) trace = new Float64Array(H + 1);
+      remember(trace);
+      for (let j = 0; j <= H; j++) {
+        const x = trace[j];
+        if (x) for (let n = 0, w = j * NA; n < NA; n++) surprise[n] += x * weights[w + n];
+      }
+      for (let n = 0; n < NA; n++) surprise[n] -= sense[cfg.angles[n].plus];
+    }
+    function lookAround() { // every half second
+      const { places } = habit;
+      for (let n = 0; n < NA; n++) {
+        const x = surprise[n] / habit.n;
+        quick[n] += PLACE.quick * (x - quick[n]);
+        slow[n] += PLACE.slow * (x - slow[n]);
+      }
+      places[habit.now].gain = [...habit.gain];
+      places[habit.now].seconds += HABIT.every;
+      before.push([...habit.gain]);
+      if (before.length > 9) before.shift();
+      if (++looks < PLACE.first) return;
+      const here = apart(quick, places[habit.now].feel), steady = apart(quick, slow) < PLACE.steady;
+      let best = 0, least = Infinity;
+      places.forEach((p, n) => { const d = apart(quick, p.feel); if (d < least) { least = d; best = n; } });
+      const unknown = least > PLACE.near, stay = !unknown && (best === habit.now || here - least < PLACE.better);
+      habit.checking = !stay;
+      if (stay || !steady) {
+        if (steady && best === habit.now && !unknown && best > 0) places[best].feel.forEach((v, n, a) => { a[n] += PLACE.follow * (quick[n] - v); });
+        doubt = 0;
+        return;
+      }
+      doubt += HABIT.every;
+      if (doubt < PLACE.sure) return;
+      places[habit.now].gain = before[0]; // what it had before the change
+      if (unknown) { // go on from the present gains; if all are taken, the least used one goes
+        best = places.length;
+        if (best >= PLACE.most) best = places.reduce((a, p, n) => (n > 0 && n !== habit.now && (a < 0 || p.seconds < places[a].seconds) ? n : a), -1);
+        places[best] = place(habit.nextId++, habit.gain, quick);
+      } else places[best].visits++;
+      habit.now = best;
+      habit.checking = false;
+      habit.event = { type: unknown ? "new" : "recognised", id: places[best].id, time: life.time };
+      doubt = before.length = 0;
+      teach(...places[best].gain);
+    }
     // Called with a new brain, and with what it had learned before, if anything.
     function raise(gain = [0, 0]) {
       const { H, wIn } = seats[0].net, o = cfg.at.order;
       habit.born = cfg.commands && own.byOrder ? wIn.slice(o * H, (o + 2) * H) : null;
       unlearn();
-      teach(gain[0], gain[1]);
+      if (gain.length) habit.places[0].gain = [...gain]; // saved before there were memories
+      else {
+        habit.places = gain.memories.map(m => place(m.id, m.gain, m.feel, m));
+        habit.now = max(habit.places.findIndex(m => m.id === gain.current), 0);
+        habit.nextId = 1 + Math.max(...habit.places.map(m => m.id));
+      }
+      teach(...habit.places[habit.now].gain);
     }
     function unlearn() {
-      habit.seconds = habit.error = 0;
+      habit.seconds = habit.error = habit.now = 0;
+      habit.places = [place(0)];
+      habit.nextId = 1;
+      habit.event = null;
       pause(HABIT.warm);
       teach(0, 0);
     }
@@ -1723,12 +1806,19 @@
     function pause(seconds) {
       habit.resting = max(habit.resting, seconds);
       habit.sum = habit.n = habit.mean = 0;
+      surprise.fill(0);
+      trace.fill(0);
+      looks = doubt = before.length = 0;
+      habit.checking = false;
     }
     // After each tick. The felt speed is what the drift neurons get, late nerves included.
     function practise(wasUp) {
       const { gain } = habit, ordered = env.speed, dt = cfg.dtTick;
       if (life.fell || inHand() || inFlip() || life.flip === "slowing") {
-        if (wasUp && life.fell && env.learning) teach(gain[0] * (1 - HABIT.undo), gain[1] * (1 - HABIT.undo));
+        if (wasUp && life.fell && env.learning) {
+          teach(gain[0] * (1 - HABIT.undo), gain[1] * (1 - HABIT.undo));
+          habit.places[habit.now].gain = [...gain];
+        }
         pause(HABIT.sore);
         habit.ordered = ordered;
         return;
@@ -1746,9 +1836,14 @@
       if (!env.learning || env.numb || abs(ordered) < HABIT.slowest) return;
       habit.sum += off;
       habit.seconds += dt;
+      if (habit.normal) compare();
       if (++habit.n * dt < HABIT.every - 1e-9) return;
       habit.mean += (1 - Math.exp(-HABIT.every / HABIT.smooth)) * (habit.sum / habit.n - habit.mean);
+      const present = habit.now;
+      if (habit.normal) lookAround();
+      surprise.fill(0);
       habit.sum = habit.n = 0;
+      if (habit.now !== present) return void (habit.mean = 0);
       const o = cfg.at.order, step = HABIT.every * HABIT.rate * habit.mean * Math.sign(ordered) / max(abs(ordered), 0.5), keep = 1 - HABIT.every * HABIT.fade;
       teach(keep * gain[0] + step * min(max(sense[o], 0), 1), keep * gain[1] + step * min(max(sense[o + 1], 0), 1));
     }
@@ -1834,7 +1929,7 @@
       out[at + 7] = calmness.shake;
     }
 
-    return { loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
+    return { loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, teach, remember, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
              get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
              tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, calmness, retime: () => { startX = feetX(); } };
@@ -2294,6 +2389,105 @@
     engine.use(0);
     loadBrain(engine, cfg, brain);
     engine.raise(brain.learned);
+  }
+
+  // What the hidden spikes of a trained brain say about the angles of its joints on plain ground: linear
+  // weights and the usual error, found by a hidden copy of the body that walks for some minutes of its own
+  // time at all speeds and turns, a little in every step of the page. Returns a function that does n small
+  // pieces of this and gives the result once it is there, or false if the brain cannot walk well enough.
+  // One for all bodies with the same born weights.
+  const rehearsals = [];
+  function rehearse(cfg, brain) {
+    const known = rehearsals.find(r => ["body", "w_in", "w_rec", "w_out"].every(k => r.brain[k] === brain[k]));
+    if (known) return known.advance;
+    const work = rehearsal(cfg, brain);
+    let result;
+    const advance = pieces => {
+      for (; pieces > 0 && result === undefined; pieces--) {
+        const { done, value } = work.next();
+        if (done) result = value;
+      }
+      return result;
+    };
+    rehearsals.push({ brain, advance });
+    if (rehearsals.length > 12) rehearsals.shift();
+    return advance;
+  }
+  function* rehearsal(cfg, brain) {
+    const { speed: [low, high] = [0, 0] } = brain.commandRange || {}, engine = makeEngine(cfg), rng = Random.seeded(1);
+    loadBrains(engine, cfg, { ...brain, getup: null, flip: null, learned: undefined });
+    engine.setWorld(fullWorld());
+    engine.reset(1);
+    const { env, life, sense } = engine, NA = cfg.angles.length, D = engine.net.H + 1, PART = 250, PARTS = 72, CHECKS = 12;
+    const square = new Float64Array(D * D), weights = new Float64Array(D * NA), x = new Float64Array(D);
+    const between = (from, to) => from + (to - from) * rng.uniform();
+    const order = part => { // half of the time an everyday walk, and as if it had learned something
+      env.speed = part % 2 ? Math.min(Math.max(between(low - 0.5, high + 1), low), high) : 0.3 * high;
+      env.turn = part % 4 === 3 ? between(-1, 1) : 0;
+      engine.teach(part % 3 ? between(-0.3, 0.3) : 0, part % 3 ? between(-0.3, 0.3) : 0);
+    };
+    let count = 0, falls = 0, still = 0;
+    const walk = () => { // one tick; false for the first seconds of a life
+      engine.tick(false);
+      engine.remember(x);
+      if (!life.fell) return ++still > 100;
+      engine.reset(++falls);
+      x.fill(0);
+      still = 0;
+      return false;
+    };
+    for (let part = 0; part < PARTS; part++) {
+      order(part);
+      for (let t = 0; t < PART; t++) {
+        if (walk()) {
+          count++;
+          for (let a = 0; a < D; a++) {
+            const v = x[a];
+            if (!v) continue;
+            for (let b = 0, at = a * D; b <= a; b++) square[at + b] += v * x[b];
+            for (let n = 0; n < NA; n++) weights[a * NA + n] += v * sense[cfg.angles[n].plus];
+          }
+        }
+        yield;
+      }
+    }
+    if (falls > PARTS / 8) return false;
+    // least squares: Cholesky, then forwards and backwards
+    for (let a = 0; a < D; a++) {
+      square[a * D + a] += 0.0005 * count;
+      for (let b = 0; b <= a; b++) {
+        let s = square[a * D + b];
+        for (let k = 0; k < b; k++) s -= square[a * D + k] * square[b * D + k];
+        square[a * D + b] = a === b ? Math.sqrt(s) : s / square[b * D + b];
+      }
+      if (a % 4 === 3) yield;
+    }
+    for (let step = 0; step < 2 * D; step++) {
+      const a = step < D ? step : 2 * D - 1 - step, [k0, k1] = step < D ? [0, a] : [a + 1, D];
+      for (let k = k0; k < k1; k++) {
+        const v = step < D ? square[a * D + k] : square[k * D + a];
+        for (let n = 0; n < NA; n++) weights[a * NA + n] -= v * weights[k * NA + n];
+      }
+      for (let n = 0; n < NA; n++) weights[a * NA + n] /= square[a * D + a];
+      if (step % 16 === 15) yield;
+    }
+    // the usual error, averaged over 2.5 s
+    const error = new Float64Array(NA), noise = new Float64Array(NA);
+    for (let part = 0; part < CHECKS; part++) {
+      order(part);
+      for (let t = 0; t < PART; t++) {
+        const steady = walk() && t >= PART / 2;
+        for (let n = 0; steady && n < NA; n++) {
+          let s = -sense[cfg.angles[n].plus];
+          for (let a = 0; a < D; a++) s += x[a] * weights[a * NA + n];
+          error[n] += s / (PART / 2);
+        }
+        yield;
+      }
+      for (let n = 0; n < NA; n++) noise[n] += error[n] ** 2 / CHECKS;
+      error.fill(0);
+    }
+    return { weights, noise: noise.map(v => Math.max(Math.sqrt(v), 0.005)) };
   }
 
   // Random, unstructured brains; a per-genome threshold gain spreads them from calm to manic.
@@ -2854,7 +3048,7 @@
       this.com = [0, 0, 0];
       this.floor = { tilt: 0, point: [0, 0, 0] }; // the plane through point; uphill towards +x
       this.state = {};
-      this.learned = { changed: 0, gain: [1, 1], error: 0, seconds: 0, active: false };
+      this.learned = { changed: 0, gain: [1, 1], error: 0, seconds: 0, active: false, memories: [], current: 0, checking: false, event: null, canRemember: false };
       this.setBrain(brain);
       this.reset();
     }
@@ -2867,6 +3061,7 @@
       else this.engine.forget();
       this.brain = found || null;
       this.canLearn = !!this.engine.habit.born;
+      this.engine.habit.normal = this.rehearse = null;
       this.brainKey = named ? brain : null;
       this.silent = !found;
       this.assist = found?.assist || 0;
@@ -2964,10 +3159,18 @@
       this.engine.unlearn();
       this.publish();
     }
+    // The brain cannot know what a situation is called; the page can write it down here.
+    nameMemory(id, name) {
+      const memory = this.engine.habit.places.find(p => p.id === id);
+      if (memory) memory.name = String(name);
+      this.publish();
+    }
     // The brain with what it has learned here, to be saved or given to another BodySim.
     learnedBrain() {
-      const { gain } = this.engine.habit, { learned, ...brain } = this.brain || {};
-      return this.canLearn && (gain[0] || gain[1]) ? { ...brain, learned: [...gain] } : this.brain && brain;
+      const { gain, places, now } = this.engine.habit, { learned, ...brain } = this.brain || {};
+      if (!this.canLearn || !(gain[0] || gain[1] || places.length > 1)) return this.brain && brain;
+      const memories = places.map((p, n) => ({ ...p, gain: n === now ? [...gain] : p.gain, feel: Array.from(p.feel, v => +v.toFixed(4)) }));
+      return { ...brain, learned: { memories, current: places[now].id } };
     }
     // The same body in the same world and life, but with the weights it was born with and never learning.
     twin() {
@@ -3021,6 +3224,10 @@
       this.applyWorld();
       env.autoGetUp = this.autoGetUp;
       env.learning = !!this.learning;
+      if (env.learning && this.canLearn && e.habit.normal === null) {
+        this.rehearse ||= rehearse(cfg, this.brain);
+        e.habit.normal = this.rehearse(40) ?? null;
+      }
       env.spikeCost = Math.max(Number(this.spikeCost) || 0, 0);
       env.pushes = this.pushes ? 1 : 0;
       env.numb = this.throttle === "numb";
@@ -3124,6 +3331,17 @@
       this.learned.gain[1] = Math.exp(gain[1]);
       this.learned.error = this.canLearn ? habit.error : 0;
       this.learned.seconds = habit.seconds;
+      const { memories } = this.learned;
+      memories.length = habit.places.length;
+      habit.places.forEach((p, n) => {
+        const g = n === habit.now ? gain : p.gain, m = memories[n] ||= {};
+        m.id = p.id; m.name = p.name; m.seconds = p.seconds; m.visits = p.visits;
+        m.changed = (Math.abs(Math.exp(g[0]) - 1) + Math.abs(Math.exp(g[1]) - 1)) / 2;
+      });
+      this.learned.current = habit.places[habit.now]?.id ?? 0;
+      this.learned.checking = habit.checking;
+      this.learned.event = habit.event;
+      this.learned.canRemember = !!habit.normal;
       this.learned.active = !!this.learning && this.canLearn && habit.resting <= 0 && !life.fell && Math.abs(env.speed) >= 0.3;
       Object.assign(this.state, { time: life.time, alive: !life.fell || this.canGetUp,
                                   cause: life.fell && !this.canGetUp ? "fell" : null, down: life.fell, falls: life.falls,

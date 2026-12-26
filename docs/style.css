@@ -138,7 +138,27 @@ dd small { font-size: 14px; font-weight: 500; color: var(--muted); letter-spacin
 .learn-panel > p:first-child { color: #c6d0dc; }
 .learn-state { min-height: 1.4em; font-weight: 600; color: var(--motor); }
 .lead { color: var(--food); }
-.chart.slower { flex: 1 1 200px; min-height: 150px; }
+.chart.slower { flex: 1 1 130px; min-height: 130px; }
+.bar .field:first-child { flex: 0 1 auto; min-width: 0; }
+.bar .field { flex: none; }
+.bar .brains { min-width: 0; }
+.bar .brains button { display: block; flex: 0 1 auto; min-width: 34px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.bar .brains button[aria-pressed="true"] { flex-shrink: 0; }
+@media (min-width: 1181px) {
+  .bar:has(.brains button:nth-child(6)) .learning .btn span { display: none; }
+  .bar:has(.brains button:nth-child(6)) .brains button { padding: 0 9px; }
+}
+.memories.many { max-height: 134px; }
+.memories.many small { display: none; }
+.memories.many li { flex-basis: calc((100% - 16px) / 3); }
+.memories { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 7px; padding: 0; list-style: none; max-height: 180px; overflow-y: auto; }
+.memories li { flex: 0 1 178px; display: grid; gap: 1px; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 10px; color: var(--muted); font-size: 13px; }
+.memories li b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c6d0dc; font-size: 15px; }
+.memories li span { display: flex; justify-content: space-between; }
+.memories li i { font-style: normal; font-weight: 600; color: var(--text); }
+.memories li small { font-size: 12px; }
+.memories li.now { border-color: var(--hidden); background: rgb(183 156 255 / .13); }
+.memories li.now b { color: #fff; }
 .legend { display: flex; gap: 24px; margin: 4px 0 2px; padding: 0; list-style: none; }
 .legend b { display: inline-block; min-width: 2.6em; margin-left: 4px; }
 .legend li::before { content: ""; display: inline-block; width: 14px; height: 3px; margin-right: 8px; border-radius: 2px; vertical-align: middle; background: var(--c); }
@@ -394,7 +414,20 @@ header [hidden] { display: none !important; }
 }
 @media (min-width: 1181px) and (max-width: 1300px) { #walk-mode:not(.comparing) .controls { gap: 12px; } #walk-mode:not(.comparing) .controls .seg button { padding: 0 6px; font-size: 13px; } #walk-mode:not(.comparing) .controls .btn { padding: 0 9px; } #walk-mode:not(.comparing) .kick .btn { padding: 0 16px; } #walk-mode:not(.comparing) .kick .slider { min-width: 80px; } .origins button { padding: 0 5px; font-size: 12.5px; } .train-in .seg button { padding: 0 2px; font-size: 12px; } .raster small, .chart small:not(.best) { display: none; } }
 
+@media (min-width: 1181px) and (max-width: 1400px) {
+  .learning { margin-left: 0; gap: 8px; }
+  .learning .btn span { display: none; }
+  .bar .brains button { padding: 0 9px; }
+  .bar:has(.brains button:nth-child(5)) #b-learning-label span { display: none; }
+  .bar:has(.brains button:nth-child(5)) .brains button { padding: 0 6px; font-size: 13px; }
+  .bar { gap: 10px; }
+  #b-compare { padding: 0 10px; }
+}
 @media (min-width: 1181px) and (max-height: 840px) {
+  .learn-panel { gap: 9px; }
+  .learn-panel > p:first-child, .memories li small { display: none; }
+  .memories, .memories.many { max-height: 78px; }
+  .chart.slower { min-height: 110px; flex-basis: 110px; }
   .train-panel { gap: 8px; }
   .chart.food { min-height: 110px; }
   .tabs { margin-bottom: 12px; }
@@ -574,3 +607,4 @@ body:has(> .play:not([hidden])) { display: flex; flex-direction: column; height:
   .key { font-size: 15px; }
   .keys.act .key { justify-content: center; text-align: center; }
 }
+@media (min-width: 701px) and (max-width: 1000px) and (min-height: 521px) { .cue { top: 128px; } }

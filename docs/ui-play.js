@@ -39,7 +39,7 @@
   const say = (keys, buttons) => (touch.matches ? buttons : keys);
 
   let creature = creatures[0], sim = null, view = null, previous = null;
-  let paused = false, phase = 0, autoGetUp = false, learning = false, order = { speed: 0, turn: 0 }, asked = order, settled = 0, path = [];
+  let paused = false, phase = 0, autoGetUp = false, learning = false, named = null, order = { speed: 0, turn: 0 }, asked = order, settled = 0, path = [];
   let learnt = 0;                                   // the first hints: 0 walk, 1 run, 2 done
   const held = new Map();                           // what holds a control down (a key or a finger): the control
 
@@ -163,7 +163,11 @@
     set("speed", speed.toFixed(1));
     set("asked", asked.speed.toFixed(1));
     set("falls", falls ? `Falls ${falls}, got up ${getUps}` : "");
-    set("changed", learning || sim.learned?.changed > 0 ? `synapses changed by ${(sim.learned.changed * 100).toFixed(1)}%` : "keeps its speed better");
+    const { memories = [], current, canRemember, event } = sim.learned || {};
+    if (event && event !== named && event.type === "new") sim.nameMemory(event.id, `something new ${event.id}`);   // Play has one world, so it cannot tell what changed
+    named = event;
+    const now = memories.find(({ id }) => id === current);
+    set("changed", !learning ? "keeps its speed better" : !canRemember ? "getting ready to remember" : `${memories.length} memor${memories.length === 1 ? "y" : "ies"}, now ${now?.name || "plain"}`);
     set("flips", flips ? `Flips landed ${flipsLanded} of ${flips}` : "");
 
     root.querySelector('[data-tap="flip"]').disabled = !canFlip() || down() || sim.flipping();
