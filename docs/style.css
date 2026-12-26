@@ -145,14 +145,14 @@ dd small { font-size: 14px; font-weight: 500; color: var(--muted); letter-spacin
 .bar .brains button { display: block; flex: 0 1 auto; min-width: 34px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 .bar .brains button[aria-pressed="true"] { flex-shrink: 0; }
 @media (min-width: 1181px) {
-  .bar:has(.brains button:nth-child(6)) .learning .btn span { display: none; }
+  .bar:has(.brains button:nth-child(5)) .learning .btn span { display: none; }
   .bar:has(.brains button:nth-child(6)) .brains button { padding: 0 9px; }
 }
 .memories.many { max-height: 134px; }
 .memories.many small { display: none; }
-.memories.many li { flex-basis: calc((100% - 16px) / 3); }
+.memories.many li { flex-basis: calc((100% - 16px) / 3); min-width: 0; }
 .memories { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 7px; padding: 0; list-style: none; max-height: 180px; overflow-y: auto; }
-.memories li { flex: 0 1 178px; display: grid; gap: 1px; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 10px; color: var(--muted); font-size: 13px; }
+.memories li { flex: 0 1 auto; min-width: 178px; max-width: 250px; display: grid; gap: 1px; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 10px; color: var(--muted); font-size: 13px; }
 .memories li b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c6d0dc; font-size: 15px; }
 .memories li span { display: flex; justify-content: space-between; }
 .memories li i { font-style: normal; font-weight: 600; color: var(--text); }

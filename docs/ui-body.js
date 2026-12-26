@@ -1017,33 +1017,93 @@
   /* ---------- learning while it lives ---------- */
 
   // What the page calls the world on stage. The brain has no names, it only feels a difference.
-  function worldLabel() {
-    const preset = PRESETS.find(([, , changes]) => inWorld(changes));
+  function worldLabel(world = state.world) {
+    const same = other => WORLD.every(({ key }) => Math.abs(world[key] - other[key]) < 1e-6);
+    const preset = PRESETS.find(([, , changes]) => same(presetWorld(changes)));
     if (preset) return preset[0] === "normal" ? "plain" : preset[1].toLowerCase();
     const says = {
       tilt: v => (v > 0 ? "uphill" : "downhill"), gravity: v => (v > creature.cfg.gravity ? "heavy" : "light"), load: v => `${v} kg`, wind: () => "wind",
       strength: v => (v < 1 ? "weak muscles" : "strong muscles"), friction: v => (v < 1 ? "slippery" : "more grip"),
     };
-    return WORLD.filter(({ key, value }) => Math.abs(state.world[key] - value) > 1e-6)
-      .map(({ key, label }) => (says[key] ? says[key](state.world[key]) : label.toLowerCase())).join(" + ");
+    return WORLD.filter(({ key, value }) => Math.abs(world[key] - value) > 1e-6)
+      .map(({ key, label }) => (says[key] ? says[key](world[key]) : label.toLowerCase())).join(" + ");
   }
 
-  // The Try it button: plain ground and uphill, twice, so that the second meeting can be seen. As steep as each creature
-  // walks without falling. The seconds are enough to notice the change and to learn.
-  const SLOPE = { human: 9, raptor: 10, dog: 7 };
-  const TOUR = [["plain", 30], ["uphill", 45], ["plain again", 30], ["uphill again", 45]];
-  const tourWorld = step => presetWorld(step % 2 ? { tilt: SLOPE[creature.key] || 7 } : {});
+  // The Try it button: plain ground and a hard world, twice, so that the second meeting can be seen. Brains keep changing,
+  // so a quick hidden test picks the first world of this list in which the brain, as it was trained, clearly loses speed
+  // without falling, and in which learning wins most of that back. If there is none, there is no button.
+  const TRIES = [{ tilt: 9 }, { strength: 0.5 }, { tilt: 5, strength: 0.5 }, { load: 20, strength: 0.6 }, { tilt: 7, load: 20 }];
+  const LOSS = 0.08, WON = 0.5;                     // m/s that must be lost, and the share of it that may be left after learning
+  const TEST_TIME = 4;                              // milliseconds of each picture that the test may take
+  const TOUR = [["plain", 30], ["", 45], ["plain again", 30], [" again", 45]];   // seconds, enough to notice the change and to learn
+  const tests = new Map();                          // for each brain: { world } once it is known, null if there is none
+
+  // The metres per second it stays behind in the last ten seconds, or null after a fall. It pauses often.
+  function* loses(key, brain, world, learning, seconds) {
+    let sum = 0;
+    for (const seed of [71, 72]) {
+      const sim = new BodySim(brain, { body: key, seed }), { tilt, ...rest } = world, ticks = Math.round(seconds / sim.cfg.dtTick), from = ticks - Math.round(10 / sim.cfg.dtTick);
+      Object.assign(sim, rest, { floorTilt: tilt * Math.PI / 180, pushes: false, autoGetUp: false, learning });
+      if (sim.engine?.habit) sim.engine.habit.normal = false;       // it needs no memories here
+      Object.assign(sim.command, { speed: 1.2, turn: 0 });
+      sim.reset(seed);
+      let start = 0;
+      for (let i = 0; i < ticks; i++) {
+        if (i === from) start = sim.state.distance;
+        sim.step();
+        if (sim.state.down) return null;
+        yield;
+      }
+      sum += 1.2 - (sim.state.distance - start) / 10;
+    }
+    return sum / 2;
+  }
+
+  function* findWorld(key, brain) {
+    const { learned, ...born } = brain;
+    for (const changes of TRIES) {
+      const world = presetWorld(changes), before = yield* loses(key, born, world, false, 20);
+      if (before === null || before < LOSS) continue;
+      const after = yield* loses(key, born, world, true, 45);
+      if (after !== null && Math.abs(after) < WON * before) return world;
+    }
+    return null;
+  }
+
+  // The brain you are training changes all the time; it is tried where the one it can start from is.
+  const testedBrain = () => creature.brains[creature.brain === "yours" ? creature.best : creature.brain];
+
+  function goOnTesting() {
+    const brain = testedBrain();
+    if (!brain || !canLearn()) return;
+    const test = tests.get(brain) || { work: findWorld(creature.key, brain) };
+    tests.set(brain, test);
+    if (!test.work) return;
+    for (const end = performance.now() + TEST_TIME; performance.now() < end;) {
+      const { done, value } = test.work.next();
+      if (!done) continue;
+      test.work = null;
+      test.world = value;
+      refreshLearning();
+      return;
+    }
+  }
+
+  const tourWorld = step => (step % 2 ? { ...state.tour.world } : presetWorld({}));
+  const tourName = step => (step % 2 ? worldLabel(state.tour.world) : "") + TOUR[step][0];
   const tourSees = () => JSON.stringify([state.world, state.command, creature.key, creature.brain, state.learning, state.compare]);
 
   function startTour() {
-    state.world = tourWorld(0);
+    const { world } = tests.get(testedBrain()) || {};
+    if (!world) return;
+    state.world = presetWorld({});
     state.command = { speed: 1.2, turn: 0 };
     state.paused = false;
     const key = creature.brain === "gen1" ? creature.best : creature.brain, brain = creature.brains[key] || lanes[0].weights, { learned, ...plain } = brain;
     creature.learnt[key] = { weights: brain, brain: learned ? plain : brain, meetings: {} };   // from the start, so that the learning can be seen
     lanes[0].passing = true;
     setLearning(true);
-    state.tour = { step: -1, left: 0, life: lanes[0].life };
+    state.tour = { world, step: -1, left: 0, life: lanes[0].life };
     refresh();
     state.tour.sees = tourSees();
   }
@@ -1069,6 +1129,10 @@
     const able = canLearn();
     $("learning-box").hidden = $("tab-learn").hidden = !able;
     if (!able && state.tab === "learn") state.tab = "watch";
+    const test = tests.get(testedBrain()), world = test?.world;
+    $("try").hidden = Boolean(test) && !test.work && !world;
+    $("try").disabled = !world;
+    $("try-world").textContent = world ? `: ${worldLabel(world)}` : "";
     press("learning", value => (value === "on") === (state.learning && !state.compare));
     showLearning();
   }
@@ -1095,7 +1159,7 @@
       : !learned.canRemember ? "Getting ready: it is learning how plain ground feels." : learned.checking && learned.active ? "Something feels different."
       : learned.active ? "It is learning now." : sim.state.down ? "It pauses until it stands again." : !ordered ? "It pauses while it stands. Order it to walk." : "It pauses for a few seconds after a start, a new order or a fall.");
     set("lead", !tour ? "" : tour.done ? "The tour is over." : tour.step < 0 ? "The tour starts then."
-      : `Tour ${tour.step + 1} of ${TOUR.length}: ${TOUR[tour.step][0]}, ${Math.ceil(tour.left)} s.`);
+      : `Tour ${tour.step + 1} of ${TOUR.length}: ${tourName(tour.step)}, ${Math.ceil(tour.left)} s.`);
     set("error-own", speed(learned.error));
     set("error-twin", twin ? speed(twin.learned.error) : "–");
     showMemories(memories, current, lane.meetings);
@@ -2205,6 +2269,7 @@
       for (const lane of lanes) lane.draw(phase, dt);
       drawCharts();
       if (moved) showLearning();
+      goOnTesting();
     },
     enter() {
       if (!started) {                               // nothing is built before the mode is first opened
