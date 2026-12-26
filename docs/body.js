@@ -14,10 +14,12 @@
 //   w.getState(out), w.setState(array)   root position 3, quaternion 4, spin 3, velocity 3 (world axes),
 //                            nJoints angles, nJoints speeds: everything the next step depends on,
 //                            apart from pushes that are still being applied
+//   w.setMap(map), w.engine.heightAt(x, z), w.engine.slopeAt(x, z)   generated ground, see BodySim.maps
 //   w.push(link, point, impulse, seconds = 0.1)   N s at a world point; link 0 is the root
 //   w.kick(dir, strength)    the page's kick: strength 1 changes the body's velocity by about 1.2 m/s
 //   w.load({ ...brain, getup: secondBrain }), w.env.autoGetUp, w.env.getUp = true   see lie() below
 //   w.load({ ...brain, flip: thirdBrain }), w.env.startFlip = true   see leap() below; the orders are 0 until it is over
+//   w.load({ ...brain, jump: fourthBrain }), w.env.jumpHold = true, then false   see hop() below; the time held sets the height
 //   w.tip(direction, angle, spin)   start in mid-fall: lean towards a direction (radians, 0 forward, + right)
 //   w.fallen(), w.position (x y z of the root), w.effort (summed |torque| in N m of the last substep)
 //   w.env                    gravity, friction, strength, wind, sag, terrain, assist (0..1), and the orders speed (m/s), turn (rad/s), flip (0 or 1)
@@ -438,7 +440,7 @@
     // per link, along the world axes and relative to the root's centre
     const rot = new Float64Array(9 * N), pos = new Float64Array(3 * N), mid = new Float64Array(3 * N);
     const S = new Float64Array(6 * N), bias = new Float64Array(6 * N), acc = new Float64Array(6 * N);
-    const ROOM = 48; // obstacles at most; the loose ones have their inertia and forces behind those of the links
+    const ROOM = 144; // obstacles at most; the loose ones have their inertia and forces behind those of the links
     const I = new Float64Array(36 * (N + ROOM)), P = new Float64Array(6 * (N + ROOM)), U = new Float64Array(6 * N);
     const D = new Float64Array(N), u = new Float64Array(N), soft = new Float64Array(N);
     const wanted = new Float64Array(N), torque = new Float64Array(N);
@@ -447,9 +449,9 @@
     let slip = 0; // metres the feet slid under load, weighted by the load
     const pushes = Array.from({ length: 8 }, () => ({ left: 0, link: 0, at: new Float64Array(3), f: new Float64Array(3) }));
     // strength scales the muscles, cargo is kg on the back, wind N sideways, sag the delay of the senses in s
-    const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, clutter: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false, startFlip: false, learning: false,
+    const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, clutter: 0, tall: 1, stairs: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false, startFlip: false, learning: false,
                   pushGap: cfg.pushGap, spikeCost: cfg.spikeCost, pushes: 0, assist: 0, numb: false,
-                  tilt: 0, nx: 0, ny: 1, level: 0, speed: 0, turn: 0, flip: 0 };
+                  tilt: 0, nx: 0, ny: 1, level: 0, speed: 0, turn: 0, flip: 0, jumpHold: false, jump: 0 };
 
     function pose() {
       const x = quat[0], y = quat[1], z = quat[2], w = quat[3];
@@ -529,10 +531,127 @@
     }
     const inHand = () => hand.on && hand.crate < 0;
 
+    const generated = makeGround();
+    let land = null, given = null; // the numbers of the generated map that this life is on, or null; and as they were given
+    const wait = new Float64Array(C + 8); // steps for which a touch point is too high above a map to reach it
+    /* Endless generated ground. One formula for all maps; a map is a row of numbers (see groundOf) and a seed.
+       In plain arithmetic, so that every copy of it gives the same metres: whole numbers wrap at 32 bits.
+       Everything is 0 at the origin, where the body starts on a small level spot. */
+    function makeGround() {
+      const { floor, sqrt, min, max, imul } = Math;
+      let n = 0, nu = 0, nv = 0; // the last noise and its slopes
+      const mix = h => { // 32 bits in, 32 well mixed bits out
+        h = imul(h ^ (h >>> 15), 0x2c1b3c6d);
+        h = imul(h ^ (h >>> 12), 0x297a2d39);
+        return h ^ (h >>> 15);
+      };
+      const corner = (seed, i, j) => mix(seed + imul(i, 0x9e3779b1) + imul(j, 0x85ebca77) | 0);
+      const fade = t => t * t * t * (t * (t * 6 - 15) + 10), fade1 = t => 30 * t * t * (t - 1) * (t - 1);
+      // Gradient noise: 0 at whole numbers, seldom beyond 0.6. The two halves of a hash are the slopes at a corner.
+      function noise(seed, u, v) {
+        const i = floor(u), j = floor(v), x = u - i, y = v - j;
+        const a = corner(seed, i, j), b = corner(seed, i + 1, j), c = corner(seed, i, j + 1), d = corner(seed, i + 1, j + 1);
+        const ax = (a & 65535) / 32768 - 1, ay = (a >>> 16) / 32768 - 1, bx = (b & 65535) / 32768 - 1, by = (b >>> 16) / 32768 - 1;
+        const cx = (c & 65535) / 32768 - 1, cy = (c >>> 16) / 32768 - 1, dx = (d & 65535) / 32768 - 1, dy = (d >>> 16) / 32768 - 1;
+        const A = ax * x + ay * y, B = bx * (x - 1) + by * y - A, C = cx * x + cy * (y - 1) - A, D = dx * (x - 1) + dy * (y - 1) - A - B - C;
+        const s = fade(x), t = fade(y);
+        n = A + s * B + t * C + s * t * D;
+        nu = ax + s * (bx - ax) + t * (cx - ax) + s * t * (ax - bx - cx + dx) + fade1(x) * (B + t * D);
+        nv = ay + s * (by - ay) + t * (cy - ay) + s * t * (ay - by - cy + dy) + fade1(y) * (C + s * D);
+      }
+      const slope = new Float64Array(2); // along x and z, as of the last call
+      function height(m, x, z) {
+        const S = m.seed;
+        // the level spot: everything grows from 1 m to 5 m away from the origin
+        const r = sqrt(x * x + z * z), q = min(max((r - 1) / 4, 0), 1), up = fade(q), upr = r > 1 ? fade1(q) / 4 / r : 0;
+        const upx = upr * x, upz = upr * z;
+        // the way: a winding line, kept clear widely (w) of ridges and ledges and narrowly (k) of all that is small
+        let w = 1, wx = 0, wz = 0, k = 1, kx = 0, kz = 0;
+        if (m.way > 0) {
+          const u = x * m.wayF, i = floor(u), t = u - i, a = (corner(S + 7, i, 0) & 65535) / 32768 - 1, b = (corner(S + 7, i + 1, 0) & 65535) / 32768 - 1;
+          const s = fade(t), off = z - m.wayA * (a * t + s * (b * (t - 1) - a * t));
+          const offx = -m.wayA * m.wayF * (a + s * (b - a) + fade1(t) * (b * (t - 1) - a * t));
+          let e = off / m.wayW, g = 1 - e * e;
+          if (g > 0) { w = 1 - m.way * g * g; wz = m.way * 4 * g * e / m.wayW; wx = wz * offx; }
+          e = off / m.wayK; g = 1 - e * e;
+          if (g > 0) { k = 1 - m.way * g * g; kz = m.way * 4 * g * e / m.wayK; kx = kz * offx; }
+        }
+        // the climb along x, which begins softly, and the large shapes
+        const far = max((x < 0 ? -x : x) - 1, 0), side = x < 0 ? -1 : 1;
+        let y = m.climb * side * (far < 2 ? far * far / 4 : far - 1), dx = m.climb * (far < 2 ? far / 2 : 1), dz = 0, h = 0, hx = 0, hz = 0;
+        noise(S + 1, (0.8 * x + 0.6 * z) * m.f1, (0.8 * z - 0.6 * x) * m.f1);
+        h = m.a1 * n;
+        hx = m.a1 * m.f1 * (0.8 * nu - 0.6 * nv);
+        hz = m.a1 * m.f1 * (0.6 * nu + 0.8 * nv);
+        noise(S + 2, (0.28 * x + 0.96 * z) * m.f2, (0.28 * z - 0.96 * x) * m.f2);
+        if (m.edge > 0) { // as ridges, with their edge where the noise is 0
+          const s = sqrt(n * n + m.edge * m.edge), g = -m.a2 * m.f2 * n / s;
+          h += m.a2 * (m.edge - s);
+          hx += g * (0.28 * nu - 0.96 * nv);
+          hz += g * (0.96 * nu + 0.28 * nv);
+        } else {
+          h += m.a2 * n;
+          hx += m.a2 * m.f2 * (0.28 * nu - 0.96 * nv);
+          hz += m.a2 * m.f2 * (0.96 * nu + 0.28 * nv);
+        }
+        y += up * w * h;
+        dx += up * w * hx + (upx * w + up * wx) * h;
+        dz += up * w * hz + (upz * w + up * wz) * h;
+        if (m.ledge > 0) { // ledges: of each m.ledgeH of height, most is climbed in a steep face
+          const u = y / m.ledgeH, t = u - floor(u), s = min(max((t - 0.5) * m.face + 0.5, 0), 1), more = m.ledge * m.ledgeH * (fade(s) - t);
+          const g = 1 + up * w * m.ledge * (m.face * fade1(s) - 1);
+          dx = dx * g + (upx * w + up * wx) * more;
+          dz = dz * g + (upz * w + up * wz) * more;
+          y += up * w * more;
+        }
+        // what is small: two sizes of bumps, ditches along the lines where a noise is 0, and rocks
+        noise(S + 3, (0.96 * x + 0.28 * z) * m.f3, (0.96 * z - 0.28 * x) * m.f3);
+        h = m.a3 * n;
+        hx = m.a3 * m.f3 * (0.96 * nu - 0.28 * nv);
+        hz = m.a3 * m.f3 * (0.28 * nu + 0.96 * nv);
+        noise(S + 4, (0.6 * x + 0.8 * z) * m.f4, (0.6 * z - 0.8 * x) * m.f4);
+        h += m.a4 * n;
+        hx += m.a4 * m.f4 * (0.6 * nu - 0.8 * nv);
+        hz += m.a4 * m.f4 * (0.8 * nu + 0.6 * nv);
+        if (m.ditch > 0) {
+          noise(S + 5, x * m.f5 + 0.5, z * m.f5 + 0.5);
+          const e = n / m.ditchW, g = 1 - e * e;
+          if (g > 0) {
+            const s = 4 * m.ditch * g * e / m.ditchW * m.f5;
+            h -= m.ditch * g * g;
+            hx += s * nu;
+            hz += s * nv;
+          }
+        }
+        if (m.rocks > 0) { // at most one in each cell, nowhere across its border
+          const u = x * m.f6, v = z * m.f6, i = floor(u), j = floor(v), c = corner(S + 6, i, j);
+          if ((c & 255) < m.rocks) {
+            const R = 0.12 + (c >>> 8 & 255) / 1024, room = 1 - 2 * R; // 0.12 to 0.37 of a cell
+            const a = u - i - R - room * (c >>> 16 & 255) / 256, b = v - j - R - room * (c >>> 24) / 256, g = 1 - (a * a + b * b) / (R * R);
+            if (g > 0) {
+              const H = m.rockH * R * (0.5 + (c >>> 4 & 15) / 16), s = -4 * H * g / (R * R) * m.f6;
+              h += H * g * g;
+              hx += s * a;
+              hz += s * b;
+            }
+          }
+        }
+        slope[0] = dx + up * k * hx + (upx * k + up * kx) * h;
+        slope[1] = dz + up * k * hz + (upz * k + up * kz) * h;
+        return y + up * k * h;
+      }
+      return { height, slope };
+    }
+
     // Bumps: a few sine waves whose phases come from the life's seed. The start is flat.
     const hills = [[1.9, 0.6], [-0.8, 2.3], [3.1, -1.7], [0.9, 3.4], [4.3, 2.2]], phases = new Float64Array(hills.length);
     const slope = new Float64Array(2); // of the bumps, along x and z, as of the last call
     function bumps(x, z) {
+      if (land) {
+        const y = generated.height(land, x, z);
+        slope.set(generated.slope);
+        return y;
+      }
       slope[0] = slope[1] = 0;
       const far = sqrt(x * x + z * z), rise = min(max((far - 1) / 3, 0), 1);
       if (rise === 0 || !(env.terrain > 0)) return 0;
@@ -551,13 +670,36 @@
     }
     const heightAt = (x, z) => (env.level - x * env.nx) / env.ny + bumps(x, z);
 
+    // How high the root is above the ground; on a map above the ground below it or below the feet, whichever
+    // is lower, so that standing beside a steep step is not lying on it.
+    function high() {
+      if (!land) return base[0] * env.nx + base[1] * env.ny - env.level - bumps(base[0], base[2]);
+      let feet = 0;
+      for (let n = 0; n < footLinks.length; n++) feet += heightAt(base[0] + mid[3 * footLinks[n]], base[2] + mid[3 * footLinks[n] + 2]);
+      return base[1] - min(heightAt(base[0], base[2]), feet / footLinks.length);
+    }
+
+    // The contact of a touch point, a ball around (x, y, z) from the root, with a map: along the normal of the
+    // ground below its middle. Points high above the ground are looked at again only when they could be there.
+    function rugged(c, i, x, y, z, r, h) {
+      if (wait[c] > 0) return void wait[c]--;
+      const up = base[1] + y - heightAt(base[0] + x, base[2] + z);
+      if (up > r + 60 * h) return void (wait[c] = min((up - r) / (60 * h), 40) - 1);
+      const dx = slope[0] - env.nx / env.ny, dz = slope[1], n = 1 / sqrt(1 + dx * dx + dz * dz), depth = r - up * n;
+      if (depth > 0) meet(c, i, x + r * dx * n, y - r * n, z + r * dz * n, -dx * n, n, -dz * n, depth, h);
+    }
+
     // The floor contact of one touch point on bumpy ground, where the normal differs from place to place.
     function bumpy(c, i, x, y, z, h) {
-      const a = 6 * i, gx = base[0] + x, gz = base[2] + z, up = bumps(gx, gz);
+      const gx = base[0] + x, gz = base[2] + z, up = bumps(gx, gz);
       const dx = slope[0] - env.nx / env.ny, dz = slope[1], n = 1 / sqrt(1 + dx * dx + dz * dz);
       const nx = -dx * n, ny = n, nz = -dz * n;
       const depth = ((env.level - gx * env.nx) / env.ny + up - base[1] - y) * ny;
-      if (depth <= 0) return;
+      if (depth > 0) meet(c, i, x, y, z, nx, ny, nz, depth, h);
+    }
+    // A touch point of link i, at (x, y, z) from the root, is in the ground, whose normal is n.
+    function meet(c, i, x, y, z, nx, ny, nz, depth, h) {
+      const a = 6 * i;
       const vx = vel[a + 3] + vel[a + 1] * z - vel[a + 2] * y;
       const vy = vel[a + 4] + vel[a + 2] * x - vel[a] * z;
       const vz = vel[a + 5] + vel[a] * y - vel[a + 1] * x;
@@ -607,7 +749,16 @@
     }
 
     // The world around the body, in the terms of WORLD below.
-    function setWorld(w) {
+    // A map without a seed of its own is another one in every life.
+    function setLand(ground = null, seed = 0) {
+      const mine = ground ? ground.seed ?? seed | 0 : 0;
+      if (ground === given && (!land || land.seed === mine)) return;
+      given = ground;
+      land = ground && { ...ground, seed: mine };
+      wait.fill(0);
+    }
+    function setWorld(w, seed) {
+      setLand(w.ground, seed);
       env.gravity = w.gravity;
       env.friction = cfg.friction * w.friction;
       env.wind = w.wind;
@@ -615,13 +766,15 @@
       env.sag = w.sag;
       env.terrain = w.terrain;
       env.clutter = w.obstacles;
+      env.tall = w.tall ?? 1;
+      env.stairs = w.stairs ?? 0;
       setCargo(w.cargo);
     }
 
     /* obstacles: fixed logs, steps and stones, and loose crates */
     const SPHERE = 0, CAPSULE = 1, BOX = 2;
     const obs = {
-      n: 0, change: 0, kind: new Array(ROOM).fill(""), shape: new Int32Array(ROOM), strewn: new Uint8Array(ROOM),
+      n: 0, change: 0, kind: new Array(ROOM).fill(""), shape: new Int32Array(ROOM), strewn: new Uint8Array(ROOM), yaw: new Float64Array(ROOM),
       size: new Float64Array(3 * ROOM), pos: new Float64Array(3 * ROOM), quat: new Float64Array(4 * ROOM), rot: new Float64Array(9 * ROOM),
       bound: new Float64Array(ROOM), mass: new Float64Array(ROOM), vel: new Float64Array(6 * ROOM), rest: new Float64Array(ROOM), hit: new Uint8Array(ROOM),
     };
@@ -891,20 +1044,22 @@
 
     // Put down an obstacle at (x, z); key gives its size and turn unless a size is given. Returns its number, or -1.
     const KINDS = ["log", "step", "stone", "crate"];
-    function addObstacle(kind, x, z, key, size, strewn = false) {
+    function addObstacle(kind, x, z, key, size, strewn = false, yaw = null) {
       const o = obs.n, type = KINDS.indexOf(kind), u = n => mixed(key, type, n);
       if (type < 0) throw new Error(`unknown obstacle: ${kind}`);
       if (o >= ROOM) return -1;
-      const own = size || (type === 0 ? [0.02 + 0.055 * u(1), 0.5 + 0.3 * u(2)]
+      const own = size ? [...size] : (type === 0 ? [0.02 + 0.055 * u(1), 0.5 + 0.3 * u(2)]
         : type === 1 ? [0.2 + 0.2 * u(1), 0.025 + 0.05 * u(2), 0.6 + 0.4 * u(3)]
         : type === 2 ? [(0.04 + 0.11 * u(1)) * (0.7 + 0.5 * u(2))]
-        : [0.1 + 0.1 * u(1), 0.1 + 0.1 * u(2), 0.1 + 0.1 * u(3)]);
-      const turn = type === 3 ? 2 * Math.PI * u(4) : 0.6 * (u(4) - 0.5), s = sin(turn / 2), c = cos(turn / 2), q2 = Math.SQRT1_2;
+        : [0.1 + 0.1 * u(1), 0.1 + 0.1 * u(2), 0.1 + 0.1 * u(3)]).map((v, r) => // env.tall: higher ones, but no wider or longer logs and steps
+          (type === 0 && r === 0) || (type === 1 && r === 1) || type === 2 ? v * env.tall : type === 3 ? v * min(env.tall, 1.5) : v);
+      const turn = yaw !== null ? yaw : type === 3 ? 2 * Math.PI * u(4) : 0.6 * (u(4) - 0.5), s = sin(turn / 2), c = cos(turn / 2), q2 = Math.SQRT1_2;
       obs.n++;
       obs.change++;
       obs.kind[o] = kind;
       obs.shape[o] = [CAPSULE, BOX, SPHERE, BOX][type];
       obs.strewn[o] = strewn ? 1 : 0;
+      obs.yaw[o] = turn;
       obs.size.fill(0, 3 * o, 3 * o + 3);
       obs.size.set(own, 3 * o);
       // a log lies across the way: its long axis, local y, along z, then turned about the vertical
@@ -932,7 +1087,26 @@
         obs.quat[k] = 0; obs.quat[k + 1] = sin(turn / 2); obs.quat[k + 2] = 0; obs.quat[k + 3] = cos(turn / 2);
         turnObstacle(o);
         obs.rest[o] = 0;
+        if (land) obs.yaw[o] = turn;
       }
+      if (land) lay(o);
+    }
+    // On a map an obstacle lies as the ground around it does; tall steps stay upright.
+    function lay(o) {
+      const a = 3 * o, k = 4 * o, Q = obs.quat, x = obs.pos[a], z = obs.pos[a + 2], log = obs.shape[o] === CAPSULE, d = max(0.7 * obs.bound[o], 0.1);
+      const s = sin(obs.yaw[o] / 2), c = cos(obs.yaw[o] / 2), half = Math.SQRT1_2;
+      const e = heightAt(x + d, z), w = heightAt(x - d, z), f = heightAt(x, z + d), b = heightAt(x, z - d), middle = heightAt(x, z);
+      const upright = obs.kind[o] === "step" && obs.size[a + 1] > 0.13;
+      const dx = upright ? 0 : (e - w) / (2 * d), dz = upright ? 0 : (f - b) / (2 * d), n = 1 / sqrt(1 + dx * dx + dz * dz);
+      // the shortest turn from upright to the normal, after the turn about the vertical (and laying down a log)
+      const v = sqrt((1 + n) / 2), qx = -dz * n / (2 * v), qz = dx * n / (2 * v), [px, py, pz, pw] = log ? [c * half, s * half, -s * half, c * half] : [0, s, 0, c];
+      Q[k] = v * px + qx * pw - qz * py;
+      Q[k + 1] = v * py + qz * px - qx * pz;
+      Q[k + 2] = v * pz + qz * pw + qx * py;
+      Q[k + 3] = v * pw - qx * px - qz * pz;
+      turnObstacle(o);
+      const up = sit(o), ground = upright ? middle : (middle + (e + w + f + b) / 4) / 2;
+      obs.pos[a] = x - dx * n * up; obs.pos[a + 1] = ground + n * up; obs.pos[a + 2] = z - dz * n * up;
     }
     // After the ground has changed its shape: fixed ones follow it, crates wake up and settle.
     function resettle() {
@@ -948,7 +1122,7 @@
       if (hand.crate >= o) { if (hand.crate === o) hand.on = false; else hand.crate--; }
       for (let i = o; i < obs.n - 1; i++) {
         obs.kind[i] = obs.kind[i + 1];
-        for (const [a, k] of [[obs.shape, 1], [obs.strewn, 1], [obs.size, 3], [obs.pos, 3], [obs.quat, 4], [obs.rot, 9], [obs.bound, 1],
+        for (const [a, k] of [[obs.shape, 1], [obs.strewn, 1], [obs.yaw, 1], [obs.size, 3], [obs.pos, 3], [obs.quat, 4], [obs.rot, 9], [obs.bound, 1],
                               [obs.mass, 1], [obs.vel, 6], [obs.rest, 1]]) a.copyWithin(k * i, k * (i + 1), k * (i + 2));
       }
       obs.n--;
@@ -958,11 +1132,17 @@
     // Strew obstacles ahead of the body, the same ones for the same seed, in front of those already added.
     function strew(seed) {
       for (let o = obs.n - 1; o >= 0; o--) if (obs.strewn[o]) removeObstacle(o);
-      const { most, along, from } = cfg.clutter, count = Math.round(min(max(env.clutter, 0), 1) * most);
+      const { most, along, from } = cfg.clutter, count = Math.round(min(max(env.clutter, 0), 4) * most);
       for (let i = 0; i < count; i++) {
         const u = n => mixed(seed | 0, i, n), k = u(1), kind = k < 0.3 ? "log" : k < 0.65 ? "stone" : k < 0.8 ? "step" : "crate";
         const wide = kind === "log" || kind === "step" ? 0.3 : 0.7;
         addObstacle(kind, base[0] + from + (i + 0.7 * u(2)) * along / count, base[2] + wide * (2 * u(3) - 1), imul(seed | 0, 31) + i, null, true);
+      }
+      if (env.stairs > 0) { // flights across the way, four steps up and three down
+        for (let i = 0; i < 21; i++) {
+          const n = i % 7, high = env.stairs * (n < 4 ? n + 1 : 7 - n), flight = (Math.floor(i / 7) + 0.4) * along / 3;
+          addObstacle("step", base[0] + from + flight + 0.32 * n, base[2], i, [0.16, high / 2, 1], true, 0);
+        }
       }
     }
     // The strewn ones that lie far behind come again ahead.
@@ -1082,6 +1262,12 @@
       for (let c = 0; c < touching; c++) {
         const i = cLink[c], w = 9 * i, k = 3 * i, a = 6 * i, n = 7 * c, r = spots[n + 4];
         const cx = spots[n + 1], cy = spots[n + 2], cz = spots[n + 3];
+        if (land) {
+          force[c] = 0;
+          rugged(c, i, pos[k] + rot[w] * cx + rot[w + 1] * cy + rot[w + 2] * cz, pos[k + 1] + rot[w + 3] * cx + rot[w + 4] * cy + rot[w + 5] * cz,
+                 pos[k + 2] + rot[w + 6] * cx + rot[w + 7] * cy + rot[w + 8] * cz, r, h);
+          continue;
+        }
         const x = pos[k] + rot[w] * cx + rot[w + 1] * cy + rot[w + 2] * cz - r * nx;
         const y = pos[k + 1] + rot[w + 3] * cx + rot[w + 4] * cy + rot[w + 5] * cz - r * ny;
         if (env.terrain > 0) {
@@ -1245,6 +1431,11 @@
       own.holdClock = !!params.holdClock; // a stopped pacemaker keeps firing at its last phase
       own.turnClock = !!params.turnClock; // the pacemaker also runs for turning on the spot
       own.bodyFrame = !!params.bodyFrame; // balance senses in the trunk's own frame, for a lying body
+      // for the brains that take over in the middle of a step, see listen():
+      own.listen = params.listen ?? null; // s for which it listens first
+      own.window = params.phase || null; // [from, to] of the pacemaker in which it may take over, in cycles; left and right are alike
+      own.fastest = params.fastest || 0; // m/s from which it can do it
+      own.gather = params.gather || 0.8; // s for the highest jump
     }
     tune();
     const mirrorIn = i => (i < midIn ? i : i < midIn + sideIn ? i + sideIn : i - sideIn);
@@ -1253,8 +1444,8 @@
     // what depends on the numbers of hidden neurons and of motor neurons per direction (the pool),
     // which may differ from brain to brain
     let net = { H: 0, K: 0 };
-    // the brain for walking and, if there are any, one for getting up and one for the flip
-    const seats = [{ net, own }, { net: { H: 0, K: 0 }, own: constants() }, { net: { H: 0, K: 0 }, own: constants() }];
+    // the brain for walking and, if there are any, one for getting up, one for the flip and one for the jump
+    const seats = [{ net, own }, ...[1, 2, 3].map(() => ({ net: { H: 0, K: 0 }, own: constants() }))];
     function use(n) {
       ({ net, own } = seats[n]);
       if (!own.leak) tune();
@@ -1317,7 +1508,8 @@
     const calmness = { on: false, jerk: 0, shake: 0, slow: new Float64Array(N), slower: new Float64Array(N), last: new Float64Array(NM) };
     const life = { rising: false, down: 0, standing: 0, falls: 0, getUps: 0, stretch: 0, stretchStart: 0, longest: 0, kickTime: -9, time: 0, distance: 0, spikes: 0, spent: 0, tilt: 0, fell: false, fallTime: 0, hertz: 1,
                    base: 0, spikeCost: 0, effort: 0, tickSpikes: 0, pushed: false, kicks: 0, facing: 0, phase: 0,
-                   flip: null, flipTime: 0, aloft: 0, turned: 0, over: false, flips: 0, flipsLanded: 0 };
+                   flip: null, flipTime: 0, aloft: 0, turned: 0, over: false, flips: 0, flipsLanded: 0,
+                   jump: null, jumpTime: 0, charge: 0, held: 0, high: 0, highest: 0, jumps: 0, jumpsLanded: 0 };
     const push0 = { link: 0, point: new Float64Array(3), impulse: new Float64Array(3) };
     let rng = 0, nextPush = 0, steps = 0, nFired = 0, startX = 0, work = 0, stand = 1;
     const kicked = []; // times of kicks that are not yet survived
@@ -1362,6 +1554,7 @@
       vel[3] = 0.1 * (2 * random() - 1); // never perfectly still
       vel[5] = 0.1 * (2 * random() - 1);
       steps = 0;
+      wait.fill(0);
       hand.on = false;
       nextPush = between(cfg.pushFirst);
       kicked.length = 0;
@@ -1381,8 +1574,11 @@
       life.down = life.standing = life.falls = life.getUps = life.stretch = life.stretchStart = life.longest = 0;
       life.rising = false;
       life.flip = null;
-      life.flips = life.flipsLanded = 0;
-      env.getUp = env.startFlip = false;
+      life.flips = life.flipsLanded = life.jumps = life.jumpsLanded = life.charge = life.high = life.highest = 0;
+      life.jump = null;
+      ear.seat = env.jump = 0;
+      env.getUp = env.startFlip = env.jumpHold = pressed = false;
+      if (seats[2].net.H) env.flip = 0; // the last life may have ended in a flip
       habit.resting = habit.error = habit.ordered = 0;
       pause(HABIT.warm);
       stand = base[1];
@@ -1391,7 +1587,7 @@
         obs.change++;
         knock.fill(0);
       }
-      if (env.clutter > 0) strew(seed);
+      if (env.clutter > 0 || env.stairs > 0) strew(seed);
     }
     const reach = c => { // height of a touch point relative to the root
       const w = 9 * cLink[c], n = 7 * c;
@@ -1507,12 +1703,14 @@
         sense[o] = env.speed / half;
         sense[o + 1] = (env.speed < 0 ? -env.speed : env.speed - half) / half; // alone it means backwards
         sense[o + 2] = env.flip;
+        if (env.jump > 0) { sense[o] = env.jump; sense[o + 1] = 0; }
         pair(cfg.at.turn + sideIn, cfg.at.turn, env.turn / cfg.command.turn);
       }
     }
 
     // The senses of up to 0.2 s ago, for a body whose nerves are slow.
-    const LAGS = Math.ceil(0.2 / dt) + 1, past = new Float64Array(LAGS * NI);
+    const LAGS = Math.ceil(0.2 / dt) + 1;
+    let past = new Float64Array(LAGS * NI); // the senses of the last 0.2 s
     function delay() {
       const now = steps % LAGS, then = (steps + LAGS - min(Math.round(env.sag / dt), LAGS - 1)) % LAGS;
       past.set(sense, now * NI);
@@ -1587,7 +1785,7 @@
 
     function hasFallen() { // the head or the trunk touched the floor, or the body sank down
       for (let c = 0; c < C; c++) if (cLethal[c] && force[c] > 0) return true;
-      return base[0] * env.nx + base[1] * env.ny - env.level - bumps(base[0], base[2]) < cfg.minHeight;
+      return high() < cfg.minHeight;
     }
 
     // Jerk is the change of the muscle commands; shaking is what is left of the joints' speeds after
@@ -1625,8 +1823,7 @@
         calm();
       }
       env.getUp = false;
-      const high = base[0] * env.nx + base[1] * env.ny - env.level - bumps(base[0], base[2]);
-      life.standing = high > 0.9 * stand && life.tilt < 0.2 ? life.standing + cfg.dtTick : 0;
+      life.standing = high() > 0.9 * stand && life.tilt < 0.2 ? life.standing + cfg.dtTick : 0;
       if (life.standing > 0.5) {
         life.fell = false;
         life.getUps++;
@@ -1639,27 +1836,186 @@
       calm();
     }
 
+    /* A second brain that is to move a walking body listens first: for some tenths of a second it feels what the
+       body does and thinks along, but its muscles are not connected. Then it takes over in a good part of the
+       step, with its thoughts as they are. A brain that starts from silence loses the balance meanwhile. */
+    const ear = { seat: 0, time: 0, fired: 0, speed: 0, charge: new Float64Array(NI), mine: new Float64Array(NI), late: new Float64Array(LAGS * NI) };
+    function attend(seat) {
+      const { net: { vH, vM, active } } = seats[seat];
+      ear.seat = seat;
+      ear.time = ear.fired = 0;
+      ear.charge.fill(0.5);
+      ear.late.set(past);
+      for (const a of [vH, vM, active]) a.fill(0);
+    }
+    function listen(t) { // before the walking brain thinks, with the orders of the other one
+      const seat = ear.seat, fired = nFired, { speed, turn, flip } = env;
+      ear.mine.set(charge);
+      charge.set(ear.charge);
+      env.speed = env.turn = 0;
+      env.flip = 1;
+      env.jump = seat === 3 ? life.charge : 0;
+      nFired = ear.fired;
+      [past, ear.late] = [ear.late, past];
+      use(seat);
+      think(t);
+      use(0);
+      [past, ear.late] = [ear.late, past];
+      ear.fired = nFired;
+      nFired = fired;
+      env.jump = 0;
+      env.flip = flip;
+      env.turn = turn;
+      env.speed = speed;
+      ear.charge.set(charge);
+      charge.set(ear.mine);
+    }
+    const pace = () => sqrt(vel[3] * vel[3] + vel[5] * vel[5]);
+    // Whether now is a good moment: it has listened long enough and the step is right, or the body stands.
+    function ripe() {
+      const { listen: least, window } = seats[ear.seat].own;
+      if (ear.time < least - 1e-9) return false;
+      if (hertz() === 0) return pace() < 0.2;
+      if (!window) return true;
+      const at = life.phase / (2 * Math.PI) % 0.5, wide = window[1] - window[0];
+      return ((at - window[0]) % 0.5 + 0.5) % 0.5 <= wide;
+    }
+    function takeOver() {
+      use(ear.seat);
+      charge.set(ear.charge);
+      past.set(ear.late);
+      nFired = ear.fired;
+      net.vM.fill(0);
+      net.active.fill(0);
+      ear.seat = 0;
+    }
+    function onFeet() {
+      for (let s = 0; s < NS; s++) if (load[s] > 0) return true;
+      return false;
+    }
+
+    // A jump, for a body with a brain for it; the longer env.jumpHold is true, the higher: life.charge goes to 1
+    // in own.gather seconds. A walking body goes on walking while it is held, and the other brain listens. It takes
+    // over after the release; in a standing body at once, to crouch. life.jump is "gathering", then "leaving" from
+    // the takeover and the release on, "air", "landing", and for a second "landed" or "failed".
+    const JUMP = { order: 1.6, hop: 0.03, longest: 4, calmWalking: 0.1, calmStanding: 0.5 }; // s
+    let pressed = false, held = 0, standing = false; // held: seconds; life.held: the same as 0..1, the height that is ordered
+    const inJump = () => life.jump !== null && ear.seat !== 3 && life.jump !== "landed" && life.jump !== "failed";
+    const busy = () => life.jump !== null && life.jump !== "landed" && life.jump !== "failed";
+    function hop() {
+      const { own: how } = seats[3], dtTick = cfg.dtTick, press = env.jumpHold && !pressed;
+      pressed = env.jumpHold;
+      if (press && !busy() && !life.fell && !inHand() && !inFlip() && life.flip !== "slowing") {
+        jumpIs("gathering");
+        held = life.charge = life.held = life.high = 0;
+        standing = pace() < 0.2;
+        attend(3);
+      }
+      if (!life.jump) return;
+      life.jumpTime += dtTick;
+      if (life.jump === "landed" || life.jump === "failed") {
+        if (life.jumpTime > 1) life.jump = null;
+        return;
+      }
+      if (ear.seat === 3) { // not taken over yet
+        if (life.fell || inHand()) {
+          ear.seat = 0;
+          env.jumpHold = false;
+          life.jump = null;
+          return;
+        }
+        if (env.jumpHold) held += dtTick;
+        life.held = min(held / how.gather, 1);
+        standing ||= hertz() === 0 && pace() < 0.2;
+        if (!standing) life.charge = life.held;
+        const now = standing ? ear.time >= how.listen - 1e-9 : !env.jumpHold && (ripe() || hertz() === 0 && ear.time >= how.listen - 1e-9);
+        ear.time += dtTick;
+        if (!now) return;
+        if (standing) life.charge = 0; // it crouches from the beginning
+        takeOver();
+        life.jumps++;
+        if (!standing) jumpIs("leaving");
+      } else if (life.jump === "gathering") {
+        if (env.jumpHold) held += dtTick;
+        life.held = min(held / how.gather, 1);
+        life.charge = min(life.charge + dtTick / how.gather, life.held);
+        if (!env.jumpHold && life.charge >= life.held - 1e-9) jumpIs("leaving");
+      }
+      const onFoot = onFeet(), t = life.jumpTime;
+      if (life.jump !== "gathering") {
+        life.aloft = onFoot ? 0 : life.aloft + dtTick;
+        if (life.jump === "leaving" && life.aloft > JUMP.hop) life.jump = "air";
+        else if (life.jump === "air" && onFoot) life.jump = "landing";
+        if (life.jump === "leaving" || life.jump === "air") life.high = max(life.high, clearance());
+        life.standing = life.jump === "landing" && onFoot && high() > 0.9 * stand && rot[4] > 0.97 ? life.standing + dtTick : 0;
+      }
+      const calmed = life.standing > (standing ? JUMP.calmStanding : JUMP.calmWalking) - 1e-9;
+      if (life.fell || inHand() || calmed || (life.jump !== "gathering" && t > JUMP.longest)) {
+        jumpIs(calmed && !life.fell ? "landed" : "failed");
+        if (life.jump === "landed") {
+          life.jumpsLanded++;
+          life.highest = max(life.highest, life.high);
+        }
+        env.jump = env.flip = 0;
+        use(0);
+        calm();
+        return;
+      }
+      env.speed = env.turn = 0;
+      env.jump = life.charge;
+      env.flip = life.jump === "gathering" ? 1 : max(1 - t / JUMP.order, 0);
+    }
+    function jumpIs(what) {
+      life.jump = what;
+      life.jumpTime = life.aloft = life.standing = 0;
+    }
+    // How high the lowest point of the feet is above the ground below it.
+    function clearance() {
+      let least = Infinity;
+      for (let c = 0; c < C; c++) {
+        if (cSensor[c] < 0) continue;
+        const i = cLink[c], w = 9 * i, k = 3 * i, n = 7 * c, x = spots[n + 1], y = spots[n + 2], z = spots[n + 3];
+        const px = base[0] + pos[k] + rot[w] * x + rot[w + 1] * y + rot[w + 2] * z, pz = base[2] + pos[k + 2] + rot[w + 6] * x + rot[w + 7] * y + rot[w + 8] * z;
+        least = min(least, base[1] + pos[k + 1] + rot[w + 3] * x + rot[w + 4] * y + rot[w + 5] * z - spots[n + 4] - heightAt(px, pz));
+      }
+      return max(least, 0);
+    }
+
     // A flip, for a body with a brain for it: "slowing" until it stands still, then that brain takes over,
     // "ready" until it is well off the ground, "air", and "landing" from the first touch until it has stood
     // for half a second: then "landed", or "failed" if it fell or did not turn over in the air. Both are
-    // kept for a second.
+    // kept for a second. A brain that listens (see above) flips out of the walk: then "slowing" lasts only until
+    // the body is slow enough for it and the step is right.
     const FLIP = { order: 1.6, hop: 0.09, soonest: 1.2, longest: 4, turn: 5.5 }; // s and rad
     const inFlip = () => life.flip === "ready" || life.flip === "air" || life.flip === "landing";
     function leap() {
       const before = life.flip;
       if (env.startFlip) {
         env.startFlip = false;
-        if (!life.fell && !inHand() && before !== "slowing" && !inFlip()) begin("slowing");
+        if (!life.fell && !inHand() && before !== "slowing" && !inFlip() && !busy()) {
+          begin("slowing");
+          if (seats[2].own.listen !== null) attend(2);
+        }
       }
       if (!life.flip) return;
       life.flipTime += cfg.dtTick;
-      const high = base[0] * env.nx + base[1] * env.ny - env.level - bumps(base[0], base[2]) > 0.9 * stand;
+      const tall = high() > 0.9 * stand;
       let onFoot = false;
       for (let s = 0; s < NS; s++) if (load[s] > 0) onFoot = true;
       if (life.flip === "slowing") {
-        if (life.fell || inHand() || life.flipTime > 5) life.flip = null;
-        else {
-          life.standing = onFoot && high && life.tilt < 0.2 && vel[3] * vel[3] + vel[5] * vel[5] < 0.04 ? life.standing + cfg.dtTick : 0;
+        if (life.fell || inHand() || life.flipTime > 5) {
+          life.flip = null;
+          ear.seat = 0;
+        } else if (ear.seat === 2) {
+          const { fastest } = seats[2].own;
+          env.speed = min(max(env.speed, 0), fastest); // not faster than it can, and never backwards
+          if (pace() < fastest + 0.1 && ripe()) {
+            takeOver();
+            begin("ready");
+            life.flips++;
+          } else ear.time += cfg.dtTick;
+        } else {
+          life.standing = onFoot && tall && life.tilt < 0.2 && vel[3] * vel[3] + vel[5] * vel[5] < 0.04 ? life.standing + cfg.dtTick : 0;
           if (life.standing > 0.2) {
             begin("ready");
             life.flips++;
@@ -1674,7 +2030,7 @@
         else if (life.flip === "air" && onFoot) life.flip = "landing";
         life.turned += cfg.dtTick * (vel[0] * rot[2] + vel[1] * rot[5] + vel[2] * rot[8]);
         if (!onFoot && rot[4] < -0.7) life.over = true;
-        life.standing = t > FLIP.soonest && high && rot[4] > 0.98 && !inHand() ? life.standing + cfg.dtTick : 0;
+        life.standing = t > FLIP.soonest && tall && rot[4] > 0.98 && !inHand() ? life.standing + cfg.dtTick : 0;
         if (life.fell || life.standing > 0.49 || t > FLIP.longest) {
           const landed = !life.fell && life.standing > 0.49 && life.over && life.turned > FLIP.turn;
           begin(landed ? "landed" : "failed");
@@ -1684,7 +2040,7 @@
         }
       } else if (life.flipTime > 1) life.flip = null;
       env.flip = inFlip() ? max(1 - life.flipTime / FLIP.order, 0) : 0;
-      if (inFlip() || life.flip === "slowing") env.speed = env.turn = 0;
+      if (inFlip() || (life.flip === "slowing" && ear.seat !== 2)) env.speed = env.turn = 0;
     }
     function begin(what) {
       life.flip = what;
@@ -1814,7 +2170,7 @@
     // After each tick. The felt speed is what the drift neurons get, late nerves included.
     function practise(wasUp) {
       const { gain } = habit, ordered = env.speed, dt = cfg.dtTick;
-      if (life.fell || inHand() || inFlip() || life.flip === "slowing") {
+      if (life.fell || inHand() || inFlip() || life.flip === "slowing" || inJump()) {
         if (wasUp && life.fell && env.learning) {
           teach(gain[0] * (1 - HABIT.undo), gain[1] * (1 - HABIT.undo));
           habit.places[habit.now].gain = [...gain];
@@ -1851,6 +2207,7 @@
     // One tick: sense, think and move T times. A fallen body goes limp and stays in the world.
     function tick(silent) {
       if (seats[2].net.H) leap();
+      if (seats[3].net.H) hop();
       if (life.fell && seats[1].net.H) lie();
       if (obs.n > 0) carryOn();
       const alive = !life.fell || life.rising, tone = alive ? 1 : max(1 - life.down / 0.3, 0.03), wasUp = !life.fell;
@@ -1863,6 +2220,7 @@
       }
       for (let t = 0; t < T; t++) {
         if (alive && !silent) {
+          if (ear.seat) listen(t);
           spikes += think(t);
           for (let n = 0; n < NM; n++) {
             const m = cfg.muscles[n];
@@ -1912,7 +2270,7 @@
       env.assist = assist;
       env.pushes = strength;
       env.pushGap = pushGap;
-      setWorld(world);
+      setWorld(world, seed);
       setFloor(world.floorTilt);
       calmness.on = true;
       env.speed = own.byOrder ? cfg.lessonSpeed : 0;
@@ -1932,7 +2290,7 @@
     return { loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, teach, remember, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
              get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
-             tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, calmness, retime: () => { startX = feetX(); } };
+             tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, setLand, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, high, jumpGather: () => seats[3].own.gather, inJump, clearance, ear, onMap: () => land !== null, slopeAt: (x, z) => { heightAt(x, z); return [slope[0] - env.nx / env.ny, slope[1]]; }, calmness, retime: () => { startX = feetX(); } };
   }
 
   /* ---------------------------------------------------------------- the bodies */
@@ -1984,7 +2342,7 @@
           out[7 + r] = rot[r] * vel[3] + rot[3 + r] * vel[4] + rot[6 + r] * vel[5];
           out[10 + r] = rot[r] * vel[0] + rot[3 + r] * vel[1] + rot[6 + r] * vel[2];
         }
-        out[13] = base[0] * env.nx + base[1] * env.ny - env.level;
+        out[13] = e.onMap() ? e.high() : base[0] * env.nx + base[1] * env.ny - env.level;
         for (let j = 0; j < nJ; j++) {
           out[14 + j] = q[j + 1];
           out[14 + nJ + j] = qd[j + 1];
@@ -2012,6 +2370,8 @@
         }
         e.pose();
       },
+      // a generated map in the terms of BodySim.mapOf, or null; w.reset starts on its level spot
+      setMap(map) { const m = mapOf(map); e.setLand(m && groundOf(m)); },
       push: e.push,
       tip: e.tip,
       kick([x, y, z], strength) { const n = strength * cfg.kickSize / (Math.hypot(x, y, z) || 1); e.shove(x * n, y * n, z * n); },
@@ -2088,14 +2448,60 @@
     })());
   }
 
+  /* The maps and their settings: [least, usual, most]. */
+  const MAPS = {
+    mountain: { steepness: [-35, 18, 35], size: [10, 30, 60], roughness: [0, 0.4, 1], rocks: [0, 0.3, 1], path: [0, 0.5, 1] },
+    wild: { height: [0.05, 0.25, 0.6], width: [0.3, 2, 5], ditches: [0, 0.4, 1], rocks: [0, 0.3, 1], slope: [-20, 0, 20] },
+  };
+  // The numbers of the formula from the settings of a map; rounded to 32-bit floats, the same for every copy.
+  function groundOf(map) {
+    const s = {}, kind = MAPS[map.map];
+    for (const key in kind) s[key] = Math.min(Math.max(map[key] ?? kind[key][1], kind[key][0]), kind[key][2]);
+    const tan = degrees => Math.tan(degrees * Math.PI / 180), m = { f1: 1, a1: 0, f2: 1, a2: 0, edge: 0, f3: 1, a3: 0, f4: 1, a4: 0, f5: 1, ditch: 0, ditchW: 1,
+      f6: 1, rocks: 0, rockH: 0, climb: 0, ledge: 0, ledgeH: 1, face: 1, way: 0, wayF: 1, wayA: 0, wayW: 1, wayK: 1 };
+    if (map.map === "mountain") {
+      const steep = Math.abs(tan(s.steepness)), side = 0.15 + steep; // the ridges are as steep as the climb
+      Object.assign(m, { climb: tan(s.steepness), f1: 2 / s.size, a1: 0.45 * side * s.size, f2: 3.4 / s.size, a2: 0.4 * side * s.size, edge: 0.06,
+        ledge: 0.75, ledgeH: 0.6 + 0.04 * s.size, face: 1.4, f3: 1 / 1.3, a3: 0.5 * s.roughness, f4: 1 / 0.45, a4: 0.14 * s.roughness,
+        f6: 1 / 0.9, rocks: 0.7 * s.rocks * 256, rockH: 0.9, way: s.path, wayF: 1.6 / s.size, wayA: 0.5 * s.size, wayW: 0.25 * s.size, wayK: 1.6 });
+    } else {
+      const high = Math.min(s.height, 0.45 * s.width); // narrow bumps cannot be high
+      Object.assign(m, { climb: tan(s.slope), f1: 1 / s.width, a1: 1.2 * high, f2: 1.9 / s.width, a2: 0.7 * high,
+        ledge: 0.5, ledgeH: 0.6 * high, face: 2.5, f3: 1 / 0.6, a3: 0.25 * Math.min(high, 0.25), f4: 1 / 0.22, a4: 0.08 * Math.min(high, 0.25),
+        f5: 0.22, ditch: 0.5 * s.ditches * (0.3 + 0.7 * s.height / 0.6), ditchW: 0.09, f6: 1 / 0.8, rocks: 0.7 * s.rocks * 256, rockH: 0.8 });
+    }
+    for (const key in m) m[key] = Math.fround(m[key]);
+    m.seed = map.seed ?? null;
+    return m;
+  }
+  // A map as { map, seed, ...settings } from such an object, a name ("wild") or the short text of one; null for "flat".
+  // Without a seed it is a new map in every life. Seeds below 2^31 are for the page and for training, those above for tests.
+  function mapOf(map) {
+    const [name, seed, ...values] = typeof map === "string" ? map.trim().split(":") : [map?.map, map?.seed];
+    if (!name || name === "flat") return null;
+    if (!Object.hasOwn(MAPS, name)) throw new Error(`unknown map: ${name}`);
+    const known = seed !== undefined && seed !== null && seed !== "" && Number.isFinite(Number(seed)), out = { map: name, seed: known ? Number(seed) >>> 0 : null };
+    Object.entries(MAPS[name]).forEach(([key, [low, usual, high]], n) => {
+      const given = typeof map === "string" ? values[n] : map[key], v = given === undefined || given === "" ? usual : Number(given);
+      out[key] = Number.isFinite(v) ? Math.min(Math.max(v, low), high) : usual;
+    });
+    return out;
+  }
+  const mapText = map => {
+    const m = mapOf(map);
+    return m ? [m.map, m.seed ?? "", ...Object.keys(MAPS[m.map]).map(k => +m[k].toFixed(3))].join(":") : "flat";
+  };
+  const newSeed = () => Math.floor(Math.random() * 1e6);
+
   // What a world is made of: [smallest, neutral, largest]. Bumps, load and so on as in BodySim.settings;
   // gravity in m/s2, floorTilt in radians, obstacles from none to many.
   const WORLD = {
     gravity: [1, COMMON.gravity, 25], friction: [0.1, 1, 1.5], cargo: [0, 0, 20], wind: [-80, 0, 80], strength: [0.5, 1, 1.5],
-    sag: [0, 0, 0.2], terrain: [0, 0, 1], floorTilt: [-0.2, 0, 0.2], obstacles: [0, 0, 1],
+    sag: [0, 0, 0.2], terrain: [0, 0, 1], floorTilt: [-0.2, 0, 0.2], obstacles: [0, 0, 4],
+    tall: [0.5, 1, 1.7], stairs: [0, 0, 0.25], // height of the obstacles against the usual ones; metres per step of the stairs
   };
   const WORDS = { gravity: "gravity", friction: "grip", cargo: "load", wind: "wind", strength: "strength", sag: "slow nerves",
-                  terrain: "bumps", floorTilt: "slope", obstacles: "obstacles" };
+                  terrain: "bumps", floorTilt: "slope", obstacles: "obstacles", tall: "obstacle height", stairs: "stairs" };
   // The page may say load for cargo and clutter for obstacles, as in BodySim.
   function fullWorld(w = {}) {
     const out = {};
@@ -2103,12 +2509,16 @@
       const v = Number(w[key] ?? w[{ cargo: "load", obstacles: "clutter" }[key]] ?? usual);
       out[key] = Number.isFinite(v) ? Math.min(Math.max(v, low), high) : usual;
     }
+    const map = mapOf(w.map);
+    if (map) { out.map = map; out.ground = groundOf(map); }
     return out;
   }
   function nameWorld(w) {
     if (w?.name) return String(w.name);
     const full = fullWorld(w), odd = Object.keys(WORLD).filter(k => full[k] !== WORLD[k][1]);
-    return odd.length ? odd.map(k => `${WORDS[k]} ${Number(full[k].toFixed(2))}`).join(", ") : "Normal";
+    const words = odd.map(k => `${WORDS[k]} ${Number(full[k].toFixed(2))}`);
+    if (full.map) words.unshift({ mountain: "Mountain", wild: "Wild land" }[full.map.map]);
+    return words.length ? words.join(", ") : "Normal";
   }
 
   function workerMain(engine, { size, H, K, STRIDE, params }) {
@@ -2378,10 +2788,10 @@
     engine.calm();
   }
 
-  // The brain and, if it has them, its brains for getting up and for the flip.
+  // The brain and, if it has them, its brains for getting up, for the flip and for the jump.
   function loadBrains(engine, cfg, brain) {
     engine.forget();
-    [brain.getup, brain.flip].forEach((other, n) => {
+    [brain.getup, brain.flip, brain.jump].forEach((other, n) => {
       if (!other) return;
       engine.use(n + 1);
       loadBrain(engine, cfg, other);
@@ -2415,7 +2825,7 @@
   }
   function* rehearsal(cfg, brain) {
     const { speed: [low, high] = [0, 0] } = brain.commandRange || {}, engine = makeEngine(cfg), rng = Random.seeded(1);
-    loadBrains(engine, cfg, { ...brain, getup: null, flip: null, learned: undefined });
+    loadBrains(engine, cfg, { ...brain, getup: null, flip: null, jump: null, learned: undefined });
     engine.setWorld(fullWorld());
     engine.reset(1);
     const { env, life, sense } = engine, NA = cfg.angles.length, D = engine.net.H + 1, PART = 250, PARTS = 72, CHECKS = 12;
@@ -3000,7 +3410,9 @@
     { key: "load", label: "Load on the back", min: 0, max: 20, step: 1, value: 0, unit: "kg" },
     { key: "wind", label: "Side wind", min: -80, max: 80, step: 5, value: 0, unit: "N" },
     { key: "strength", label: "Muscle strength", min: 0.5, max: 1.5, step: 0.05, value: 1, unit: "x" },
-    { key: "clutter", label: "Obstacles", min: 0, max: 1, step: 0.05, value: 0, unit: "" },
+    { key: "clutter", label: "Obstacles", min: 0, max: 4, step: 0.05, value: 0, unit: "" },
+    { key: "tall", label: "Obstacle height", min: 0.5, max: 1.7, step: 0.05, value: 1, unit: "x" },
+    { key: "stairs", label: "Stairs", min: 0, max: 0.25, step: 0.01, value: 0, unit: "m" },
     { key: "sag", label: "Slow nerves", min: 0, max: 0.2, step: 0.01, value: 0, unit: "s" },
   ];
 
@@ -3008,6 +3420,12 @@
     static cfg = bodies[DEFAULT_BODY];
     static world = world;
     static settings = SETTINGS;
+    // The generated maps: the settings of each as [least, usual, most]; a map as an object and as a short text to share.
+    static maps = MAPS;
+    static mapOf = mapOf;
+    static groundOf = groundOf; // the numbers of the height formula
+    static mapText = mapText;
+    static newSeed = newSeed;
 
     // The bodies in display order.
     static get bodies() {
@@ -3021,6 +3439,7 @@
       this.spikeCost = spikeCost;
       this.gravity = COMMON.gravity;
       this.floorTilt = 0;
+      this.land = this.ground = null;
       this.pushes = pushes;
       this.throttle = "normal";
       this.assist = 0;
@@ -3067,14 +3486,30 @@
       this.assist = found?.assist || 0;
       this.canGetUp = !!found?.getup;
       this.canFlip = !!found?.flip;
-      this.skills = [...(found?.skills || [])].filter(s => s !== "getup" && s !== "flip");
+      this.canJump = !!found?.jump;
+      this.jumpTicks = 0;
+      this.skills = [...(found?.skills || [])].filter(s => !["getup", "flip", "jump"].includes(s));
       if (this.canGetUp) this.skills.push("getup");
       if (this.canFlip) this.skills.push("flip");
+      if (this.canJump) this.skills.push("jump");
       this.commandRange = found?.commandRange || { speed: [0, 0], turn: [0, 0] };
       const nHidden = found?.nHidden || cfg.nHidden, motorPool = found?.motorPool || (found ? 1 : cfg.motorPool);
       this.cfg = { ...cfg, nHidden, motorPool, nMotor: cfg.motorNames.length * motorPool,
                    motorNames: cfg.motorNames.flatMap(n => Array(motorPool).fill(n)) };
     }
+
+    // The generated map: null on flat ground, else { map, seed, ...settings }. Set it to a name, such an object or
+    // its short text; without a seed it gets a new one. The body starts again on the level spot of the new map.
+    get map() { return this.land && { ...this.land }; }
+    set map(map) {
+      const next = mapOf(map);
+      if (next && next.seed === null) next.seed = newSeed();
+      if (mapText(next) === mapText(this.land)) return;
+      this.land = next;
+      this.ground = next && groundOf(next);
+      this.reset();
+    }
+    newMap() { if (this.land) this.map = { ...this.land, seed: newSeed() }; }
 
     // Without an argument, repeat the same life.
     reset(seed = this.seed) {
@@ -3177,6 +3612,8 @@
       const { learned, ...born } = this.brain || {}, twin = new BodySim(this.brain && born, { body: this.bodyKey, seed: this.seed, spikeCost: this.spikeCost, pushes: this.pushes });
       for (const { key } of SETTINGS) twin[key] = this[key];
       for (const key of ["gravity", "floorTilt", "throttle", "assist", "autoGetUp"]) twin[key] = this[key];
+      twin.land = this.land;
+      twin.ground = this.ground;
       Object.assign(twin.command, this.command);
       twin.reset();
       return twin;
@@ -3185,9 +3622,24 @@
     // Stop, flip and walk on as ordered. Says whether it will: not while down, held or already at it.
     flip() {
       const { life, env } = this.engine;
-      if (!this.canFlip || life.fell || this.held || env.startFlip || this.flipping()) return false;
+      if (!this.canFlip || life.fell || this.held || env.startFlip || env.jumpHold || this.flipping() || this.jumping()) return false;
       return env.startFlip = true;
     }
+    // Gather for a jump while true, and jump when it becomes false: the longer, the higher. Says whether it will.
+    jumpHold(on) {
+      const { life, env } = this.engine;
+      this.jumpTicks = 0;
+      if (!on || env.jumpHold) return env.jumpHold = !!on;
+      if (!this.canJump || life.fell || this.held || env.startFlip || this.flipping() || this.jumping()) return false;
+      return env.jumpHold = true;
+    }
+    // The same in one call; height from 0 to 1, the highest this body can.
+    jump(height = 1) {
+      if (this.engine.env.jumpHold || !this.jumpHold(true)) return false;
+      this.jumpTicks = Math.max(Math.round(Math.min(Math.max(height, 0), 1) * this.engine.jumpGather() / this.body.dtTick), 1);
+      return true;
+    }
+    jumping() { return ["gathering", "leaving", "air", "landing"].includes(this.engine.life.jump); }
     flipping() { return ["slowing", "ready", "air", "landing"].includes(this.engine.life.flip); }
 
     // Settings of the page, held within their limits.
@@ -3197,9 +3649,9 @@
         const v = Number(this[key]);
         x[key] = Number.isFinite(v) ? Math.min(Math.max(v, min), max) : value;
       }
-      const { env, strew } = this.engine, strewn = env.clutter;
-      this.engine.setWorld({ ...x, cargo: x.load, obstacles: x.clutter, gravity: this.gravity });
-      if (x.clutter !== strewn) strew(this.seed); // ahead of where the body is now
+      const { env, strew } = this.engine, { clutter: strewn, tall, stairs } = env;
+      this.engine.setWorld({ ...x, cargo: x.load, obstacles: x.clutter, gravity: this.gravity, ground: this.ground });
+      if (x.clutter !== strewn || x.tall !== tall || x.stairs !== stairs) strew(this.seed); // ahead of where the body is now
       this.showPack(x.load);
     }
 
@@ -3240,6 +3692,7 @@
       if (e.obs.n > 0 && (turn || bumps !== env.terrain)) e.resettle();
       const wasUp = !life.fell;
       e.tick(this.silent);
+      if (this.jumpTicks > 0 && --this.jumpTicks === 0) env.jumpHold = false;
       const thinks = (wasUp || life.rising) && !this.silent, { net } = e;
       this.publish();
       const { T, dtTick } = cfg, blank = (n, Kind) => new Kind(T * n);
@@ -3310,8 +3763,10 @@
         if (force <= 0) continue;
         const spot = this.spots[c], [link, x, y, z, r] = e.spots.subarray(7 * c, 7 * c + 5);
         place(spot.pos, link, [x, y, z]);
-        spot.pos[0] -= r * env.nx;
-        spot.pos[1] -= r * env.ny;
+        const [dx, dz] = this.ground ? e.slopeAt(spot.pos[0], spot.pos[2]) : [0, 0], n = 1 / Math.sqrt(1 + dx * dx + dz * dz);
+        spot.pos[0] -= r * (this.ground ? -dx * n : env.nx);
+        spot.pos[1] -= r * (this.ground ? n : env.ny);
+        if (this.ground) spot.pos[2] += r * dz * n;
         spot.force = force;
         this.contacts.push(spot);
       }
@@ -3322,7 +3777,7 @@
       }
       this.floor.tilt = env.tilt;
       this.floor.point[0] = base[0];
-      this.floor.point[1] = (env.level - base[0] * env.nx) / env.ny;
+      this.floor.point[1] = this.ground ? e.heightAt(base[0], base[2]) : (env.level - base[0] * env.nx) / env.ny;
       // learned.changed: by which share the weights that learn differ from birth, on average; error: m/s that it
       // feels too slow (or, below 0, too fast) over the last seconds; active: false in the pauses
       const { habit } = e, { gain } = habit;
@@ -3347,8 +3802,11 @@
                                   cause: life.fell && !this.canGetUp ? "fell" : null, down: life.fell, falls: life.falls,
                                   getUps: life.getUps, longest: life.longest,
                                   distance: life.distance, spikes: life.spikes, tilt: life.tilt,
-                                  kicksSurvived: life.kicks, recovering: this.recovering(), skill: life.rising ? "getup" : this.flipping() && life.flip !== "slowing" ? "flip" : "move",
-                                  flip: life.flip, flips: life.flips, flipsLanded: life.flipsLanded });
+                                  kicksSurvived: life.kicks, recovering: this.recovering(), skill: life.rising ? "getup" : this.flipping() && life.flip !== "slowing" ? "flip" : e.inJump() ? "jump" : "move",
+                                  flip: life.flip, flips: life.flips, flipsLanded: life.flipsLanded,
+                                  // charge: how long it was held, 0..1; jumpHeight: metres of the lowest foot above the ground, of the last jump and the best landed one
+                                  jump: life.jump, charge: this.jumping() ? life.held : 0, jumpHeight: life.high, jumpBest: life.highest, jumps: life.jumps, jumpsLanded: life.jumpsLanded });
+      this.state.climbed = this.ground ? this.floor.point[1] : 0; // metres above the start
     }
   }
 
