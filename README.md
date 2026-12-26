@@ -40,27 +40,27 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 Switch the page to **Walk** for 3D creatures with joints, muscles and weight. Tilt, joint angles and foot contacts reach a spiking brain as spikes, along with a rhythm; its motor spikes drive the joints. No gait is scripted. For the evolved creatures the fitness rewards distance, minus a price for spikes and muscle effort. Kick the creature, put it on ice, on the moon or in a storm, load its back, or evolve your own: from random brains, or from a trained one that you harden against kicks and bumps. The herd view runs the best of a generation together.
 
-**The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from standing to running (4 m/s), steer it, and kick it.
+**The human is trained differently.** Evolution did not get two human legs to walk upright, so this brain of spiking neurons learned offline with gradients: a conventional network first learned to walk by reinforcement learning, and the spiking one then learned from it. Only the spiking brain runs in the page, with no side support. Its rewards ask for a human-like gait: footfall rhythm, upright trunk, arm swing, and average human joint angles over a stride as a soft target. A rhythm that speeds up with the ordered speed reaches the brain as spikes. Set its speed from walking backwards (it reaches about 0.7 m/s) to running (4 m/s), steer it, and kick it.
 
 One brain is trained for everything the page can do to it: grip, slopes, bumps, loads, wind, gravity, weak muscles, late nerves, kicks, logs, steps and stones, mixed at random. `node tools/test_human.js docs/human-brain.js` measures it in 53 single cases and 12 random mixtures, 16 runs of 12 s each. Next to it the earlier brain, trained on plain ground only (same seeds):
 
 | Human | No fall, earlier brain | No fall, this brain |
 |---|---:|---:|
-| Mean of all worlds and mixtures | 60% | 81% |
+| Mean of all worlds and mixtures | 60% | 82% |
 | Plain ground, slopes of 5 and 10 degrees, bumps, wind | 94 to 100% | 100% |
-| Plain ground, two 100% kicks (96 runs) | 98% | 96% |
+| Plain ground, two 100% kicks (96 runs) | 98% | 100% |
 | Ice, walking | 56% | 100% |
-| Ice, 3 m/s | 0% | 88% |
+| Ice, 3 m/s | 0% | 100% |
 | Standing with 20 kg | 0% | 100% |
 | Walking with 20 kg | 6% | 100% |
 | Half the muscle strength | 19% | 100% |
-| Moon | 0% | 100% |
-| Obstacles at a half / at full | 25% / 25% | 100% / 94% |
+| Moon | 0% | 94% |
+| Obstacles at a half / at full | 25% / 25% | 88% / 81% |
 | Hardly any grip (0.1) | 0% | 6% |
 | Nerves 0.1 s late | 0% | 0% |
 | Gravity 25 m/s² | 0% | 0% |
 
-After a fall it stood again within 6 s in 68% of the cases, against 26%. It pays for this with speed: it covers 81 to 95% of the ordered distance on plain ground, against 91 to 97%.
+After a fall it stood again within 6 s in 59% of the cases, against 26%. It pays for this with speed: it covers 75 to 90% of the ordered distance on plain ground, against 91 to 97%. Learning while it lives, described below, wins most of that back at walking speed.
 
 <img src="assets/live_run.png" width="100%" alt="Eight moments of the human running at 3.5 m/s, with both feet off the ground in between">
 
