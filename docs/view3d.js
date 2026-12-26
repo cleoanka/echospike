@@ -189,7 +189,7 @@ void main() {
   if (vKind == 8) c = mix(SKYBLUE, vec3(1.), .12) * (.07 + .24 * abs(nl)) * (.6 + .4 * sh);              // cloth of the record flag
   if (vKind == 9) { // the pack and its straps: cloth with a light seam, and the weight on the faces one looks at
     if (vM.w > 1.5) c *= .42;
-    else if (vM.w > .5) c = c * 1.15 + body * .10 * lum;
+    else if (vM.w > .5) c = vM.x < .8 ? c * .8 : c * 1.15 + body * .10 * lum; // plain webbing over the clothes of a look
     else {
       vec3 q = vE - abs(vL);
       float lid = vL.y - vE.y * .48, py = max(fwidth(vL.y), 1e-5), thin = max(.0022 * S, py * .7), side = step(q.y, min(q.x, q.z) - 1e-4);
@@ -676,7 +676,6 @@ class Figure {
     const B = this.body;
     this.limbs.forEach((p, i) => { p.taper = B.tapers[i] || 0; });
     this.extras = B.extra.map(e => { const p = this.limbs[e.part]; return { ...e, pos: add(p.pos, rotate(p.quat, e.at)), quat: qmul(p.quat, e.quat) }; });
-    if (this.pack) this.extras.push(...this.harness());
     // which way it faces on the floor, counted on through full turns; right is positive; a lying body keeps its last direction
     const ahead = rotate(this.limbs[B.root].quat, B.front), x = dot(ahead, F), z = dot(ahead, cross(F, N));
     if (Math.hypot(x, z) > 0.6) { const a = Math.atan2(z, x) - this.facing; this.facing += a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); }
@@ -688,17 +687,35 @@ class Figure {
     this.loads = this.joints.map((j, i) => mix(this.loads[i] || 0, 1 - Math.exp(-3 * clamp(j.load, 0, 1)), ease(dt, 16)));
   }
 
+  // Called once the look is known: straps follow the clothes.
+  strap(cloth) { this.cloth = cloth; if (this.pack) this.extras.push(...this.harness()); }
+
   // Straps that follow the surface of the trunk, and a pad that closes the space between trunk and pack. Kept in the frame of the trunk.
   harness() {
     const P = this.pack, hubs = this.limbs.filter(p => p.role === 'torso' || p.role === 'pelvis' || p.role === 'segment'), S = this.scale;
     if (!hubs.length) return [];
-    const size = P.core.map(c => c + P.r), key = size.map(x => x.toFixed(3)).join() + this.kind;
+    const size = P.core.map(c => c + P.r), key = size.map(x => x.toFixed(3)).join() + this.kind + (this.cloth ? this.cloth.key : '');
     if (!this.straps || this.straps.key !== key) {
       const hub = hubs.reduce((a, b) => gap(b, P.pos) < gap(a, P.pos) ? b : a), [X, Y, Z] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(e => rotate(P.quat, e)), list = [];
       const inward = sub(this.onAxis(hub, P.pos), P.pos), behind = Math.abs(dot(inward, X)) / size[0] > Math.abs(dot(inward, Y)) / size[1];
       const keep = (pos, quat, r, core, strap) => list.push({ strap, at: toLocal(hub, pos), quat: qmul([-hub.quat[0], -hub.quat[1], -hub.quat[2], hub.quat[3]], quat), r, core });
       const [axis, a, b, half] = behind ? [Z, X, Y, size[2]] : [X, Y, Z, size[0]], wide = 0.013 * S, thick = 0.0035 * S;
-      for (const side of [-1, 1]) {                // two loops around the trunk, traced from outside
+      if (this.cloth && behind) {                  // over the shoulders, down the chest and under the arms, on the clothes of a look
+        const at = this.cloth.torso, near = (o, d, from) => {
+          let t = from; for (let i = 0; i < 24; i++) { const g = this.cloth.field(...add(add(at, o), d, t)); t -= g * 0.8; if (Math.abs(g) < 5e-4) break; }
+          return { p: add(o, d, t + thick * 0.3), d };
+        };
+        for (const side of [-1, 1]) {
+          const way = [], z = side * 0.088;
+          for (let w = 165; w >= 5; w -= 10) { const a = w * Math.PI / 180; way.push(near([-0.01, 0.10, z], [Math.cos(a), Math.sin(a), 0], 0.2)); }
+          for (let i = 1; i <= 8; i++) way.push(near([0, 0.10 - 0.025 * i, z * (1 + 0.02 * i)], [1, 0, 0], 0.25));
+          for (let w = 48; w <= 150; w += 10) { const a = w * Math.PI / 180, k = smooth(40, 150, w); way.push(near([0, -0.115 - 0.06 * k, side * 0.05], [Math.cos(a), 0, side * Math.sin(a)], 0.21)); }
+          way.slice(1).forEach((n, i) => {
+            const g = way[i], y = sub(n.p, g.p), l = Math.hypot(...y), yy = y.map(x => x / l), zz = norm(add(g.d, yy, -dot(g.d, yy)));
+            if (l > 1e-4) list.push({ strap: 1.05, at: lerp3(g.p, n.p, 0.5), quat: fromAxes(cross(yy, zz), yy, zz), r: thick, core: [wide * 1.15, l * 0.55, thick * 0.5] });
+          });
+        }
+      } else for (const side of [-1, 1]) {         // two loops around the trunk, traced from outside
         const reach = behind ? girth(hub) * 0.62 : hub.r * 0.4 + Math.abs(dot(rotate(hub.quat, hub.core), axis));
         const c = add(hub.pos, axis, clamp(dot(sub(P.pos, hub.pos), axis) + side * half * 0.6, -reach, reach)), ring = [];
         for (let i = 0; i < 36; i++) {
@@ -758,18 +775,33 @@ class Figure {
     });
   }
 
-  // Writes the shapes to draw into the instance buffer, starting at a given slot; returns how many.
-  shapes(I, first) {
+  // The bones of a look as dual quaternions, each from the rest pose to now; false when this body has no such bones.
+  // Of the two signs of a quaternion each bone takes the one near its parent; an arm can pass half a turn, so it is compared with an arm held forward.
+  bones(out, first) {
+    const L = window.BodyLooks, turns = [];
+    return L.bones.every(([role, side], i) => {
+      const p = this.limbs.find(p => p.role === role && p.side === side); if (!p) return false;
+      const { pos, quat } = L.rest[i], q = qmul(p.quat, [-quat[0], -quat[1], -quat[2], quat[3]]);
+      const up = turns[role === 'torso' || role === 'thigh' ? 0 : role === 'upperarm' ? 1 : i - 1], by = role === 'upperarm' ? qmul(up, [0, 0, 0.64, 0.77]) : up;
+      if (by && q[0] * by[0] + q[1] * by[1] + q[2] * by[2] + q[3] * by[3] < 0) q.forEach((x, k) => { q[k] = -x; });
+      turns.push(q); const t = sub(p.pos, rotate(q, pos)), d = qmul([...t, 0], q);
+      out.set([...q, ...d.map(x => x / 2)], first + 8 * i); return true;
+    });
+  }
+
+  // Writes the shapes to draw into the instance buffer, starting at a given slot; returns how many. With a look only the pack is left.
+  shapes(I, first, dressed) {
     const B = this.body, S = this.scale; let k = 0;
     const put = (pos, rad, q, core, kind, m) => { if (k < MAX_SHAPES) I.set([...pos, rad, ...q, ...core, kind, ...m], 16 * (first + k++)); };
     const coat = role => B.style === 'raptor' ? +['torso', 'pelvis', 'tail', 'neck'].includes(role) : B.style === 'dog' || B.style === 'kangaroo' ? 2 * ['torso', 'pelvis', 'neck', 'tail'].includes(role)
       : B.style === 'caterpillar' ? 3 * ['segment', 'torso'].includes(role) : 4 * (role === 'torso');
-    this.limbs.forEach((p, i) => {
+    if (!dressed) this.limbs.forEach((p, i) => {
       const shade = HUB.has(p.role) && p.role !== 'foot' ? 1.1 : p.side < 0 ? 0.8 : 1.15;
       if (!B.clawed.has(i)) put(p.pos, p.r, p.quat, p.core, p.role === 'head' && B.visor ? 2 : 0, [shade, 0, p.taper, coat(p.role)]);
     });
-    for (const e of this.extras) put(e.pos, e.r, e.quat, e.core, e.kind, [1.1, e.text || 0, e.taper, e.strap || 0]);
+    for (const e of this.extras) if (!dressed || e.kind === 9) put(e.pos, e.r, e.quat, e.core, e.kind, [dressed ? 0.62 : 1.1, e.text || 0, e.taper, e.strap || 0]);
     if (this.pack) { const p = this.pack; put(p.pos, p.r, p.quat, p.core, 9, [1.25, p.kg > 0 ? spell(p.kg) : BLANK, 0, 0]); }
+    if (dressed) return k;
     const link = (a, b, rad, shade = 0.6) => {                  // a dark connector that belongs to no physical part
       const d = sub(b, a), l = Math.hypot(...d);
       if (l > 1e-4) put(lerp3(a, b, 0.5), rad, fromY([d[0] / l, d[1] / l, d[2] / l]), [0, l / 2, 0], 5, [shade, 0, 0, 0]);
@@ -788,7 +820,8 @@ class Figure {
 
 /* ---------- renderer ---------- */
 class BodyView extends Figure {
-  static features = { herd: HERD, flag: true, terrain: true, follow: true, cargo: true, obstacles: true };
+  static get features() { return { ...BodyView.can, looks: window.BodyLooks ? { bodies: ['robot', ...BodyLooks.bodies], outfits: BodyLooks.outfits, hairs: BodyLooks.hairs, colors: BodyLooks.colors, defaults: BodyLooks.defaults } : null }; }
+  static can = { herd: HERD, flag: true, terrain: true, follow: true, cargo: true, obstacles: true };
 
   constructor(canvas, opts = {}) {
     super();
@@ -824,7 +857,7 @@ class BodyView extends Figure {
     const gl = this.gl;
     try {
       const names = (t, s) => { const h = gl.createShader(t); gl.shaderSource(h, s); gl.compileShader(h); return h; };
-      const program = (vs, fs) => {
+      const program = this.program = (vs, fs) => {
         const p = gl.createProgram(), a = names(gl.VERTEX_SHADER, vs), b = names(gl.FRAGMENT_SHADER, fs);
         gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p);
         if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost())
@@ -832,14 +865,14 @@ class BodyView extends Figure {
         gl.deleteShader(a); gl.deleteShader(b);
         gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'Frame'), 0);
         const u = {};
-        for (const n of ['uPass', 'uShadow', 'uTan', 'uCol', 'uTip', 'uDir', 'uGlyph', 'uRail', 'uHeight', 'uGround']) u[n] = gl.getUniformLocation(p, n);
+        for (const n of ['uPass', 'uShadow', 'uTan', 'uCol', 'uTip', 'uDir', 'uGlyph', 'uRail', 'uHeight', 'uGround', 'uPal', 'uCut']) u[n] = gl.getUniformLocation(p, n);
         gl.useProgram(p); if (u.uShadow) gl.uniform1i(u.uShadow, 0); if (u.uGlyph) gl.uniform1i(u.uGlyph, 1); if (u.uHeight) gl.uniform1i(u.uHeight, 2);
         return { p, u };
       };
       this.pBody = program(BODY_VS, BODY_FS); this.pFloor = program(FLOOR_VS, FLOOR_FS); this.pSky = program(SKY_VS, SKY_FS);
       this.pSprite = program(SPRITE_VS, SPRITE_FS); this.pTrail = program(TRAIL_VS, TRAIL_FS); this.pArrow = program(ARROW_VS, ARROW_FS);
 
-      this.buffers = [];
+      this.buffers = []; this.vaos = []; this.meshes = new Map(); this.pLook = null;
       const buffer = (target, data, usage) => { const b = gl.createBuffer(); this.buffers.push(b); gl.bindBuffer(target, b); gl.bufferData(target, data, usage); return b; };
       const attribs = (stride, list, div) => list.forEach(([loc, n, off]) => {
         gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, stride * 4, off * 4); if (div) gl.vertexAttribDivisor(loc, 1);
@@ -963,9 +996,11 @@ class BodyView extends Figure {
     this.resize();
     const { prev = null, accent = null } = opts, dim = clamp(opts.dim || 0, 0, 1), dt = clamp(opts.dt === undefined ? 1 / 60 : opts.dt, 0, 0.1);
     const st = sim.state || { time: 0, alive: true, tilt: 0 }, passed = this.take(sim, prev, opts.alpha, dt);
+    this.wear = this.dress(); this.strap(this.wear && this.wear.cloth);
     const guests = (opts.herd || []).slice(0, HERD).filter(h => h && h.sim);
     while (this.herd.length < guests.length) this.herd.push(new Figure());
     guests.forEach((h, i) => this.herd[i].take(h.sim, h.prev, opts.alpha, dt, { side: h.side || 0, level: this.level }));
+    for (const f of this.herd.slice(0, guests.length)) f.strap(this.wear && f.body.style === 'human' ? this.wear.cloth : null);
     this.guests = guests.length;
     this.survey(sim, guests);
     this.strew(sim, prev, opts.alpha === undefined ? 1 : clamp(opts.alpha, 0, 1), guests, dt, opts.ghost, opts.marked);
@@ -1038,6 +1073,29 @@ class BodyView extends Figure {
   }
 
   lean() { return Math.atan2(this.N[0], this.N[1]); }
+
+  // The look with everything filled in, or null for the robot. The first use of a shape makes its mesh.
+  dress() {
+    const L = window.BodyLooks, w = this.look, gl = this.gl;
+    if (!L || !w || !L.bodies.includes(w.body) || this.body.style !== 'human') return null;
+    const base = L.defaults[w.body], pick = (list, x, y) => list.includes(x) ? x : y, spec = { body: w.body, outfit: pick(L.outfits, w.outfit, base.outfit), hair: pick(L.hairs, w.hair, base.hair) }, c = w.colors || {};
+    if (!this.pLook) {
+      this.pLook = this.program(HEAD + L.VS, HEAD + LIGHT + L.FS); gl.uniformBlockBinding(this.pLook.p, gl.getUniformBlockIndex(this.pLook.p, 'Bones'), 1);
+      this.pose3 = new Float32Array(128 * (HERD + 1)); this.bBones = gl.createBuffer(); this.buffers.push(this.bBones); gl.bindBuffer(gl.UNIFORM_BUFFER, this.bBones); gl.bufferData(gl.UNIFORM_BUFFER, this.pose3.byteLength, gl.DYNAMIC_DRAW);
+    }
+    const key = Object.values(spec).join('/'); let m = this.meshes.get(key);
+    if (!m) {
+      const made = L.build(spec), load = g => {
+        const vao = gl.createVertexArray(), v = gl.createBuffer(), i = gl.createBuffer(); this.buffers.push(v, i); this.vaos.push(vao); gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, v); gl.bufferData(gl.ARRAY_BUFFER, g.v, gl.STATIC_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, i); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, g.idx, gl.STATIC_DRAW);
+        [[3, 0], [3, 3], [3, 6], [4, 9]].forEach(([n, at], k) => { gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, n, gl.FLOAT, false, 52, at * 4); });
+        gl.bindVertexArray(null); return { vao, n: g.idx.length };
+      };
+      this.meshes.set(key, m = { fine: load(made.fine), coarse: load(made.coarse), cloth: { key, field: made.field, torso: L.rest[1].pos } });
+    }
+    const colour = k => lin(typeof c[k] === 'number' ? c[k] : L.colors[k][c[k]] !== undefined ? L.colors[k][c[k]] : /^#[0-9a-f]{6}$/i.test(c[k]) ? parseInt(c[k].slice(1), 16) : L.colors[k][base.colors[k]]);
+    return { ...m, pal: ['skin', 'hair', 'top', 'bottom', 'shoes'].flatMap(colour), cut: [L.outfits.indexOf(spec.outfit), +(spec.body === 'woman'), w.glow === true ? 1 : 0, L.hairs.indexOf(spec.hair)] };
+  }
 
   // Which herd members are worth drawing, and how far they have faded.
   gather(guests) {
@@ -1211,13 +1269,15 @@ class BodyView extends Figure {
     const lum = this.lum, B = this.body;
     g[62] = this.touch.length;
     this.touch.forEach((t, i) => g.set([...t.pos, t.glow], 76 + 4 * (MAX_JOINTS + i)));
-    let k = this.shapes(this.inst, 0);
+    if (this.wear && !this.bones(this.pose3, 0)) this.wear = null;
+    let k = this.shapes(this.inst, 0, !!this.wear);
     if (this.flag !== null) k += this.plant(this.inst, k);
     this.nInst = k;
     this.shown.forEach((m, i) => {
       m.g = this.frames[i]; m.g.set(g);
       m.fig.light(m.g, clamp(m.h.dim || 0, 0, 1), m.h.accent, 0.62); m.g[63] = m.fade; m.g[67] = m.veil;
-      m.n = m.fig.shapes(this.inst, MAX_SHAPES * (i + 1));
+      m.dressed = !!this.wear && m.fig.body.style === 'human' && m.fig.bones(this.pose3, 128 * (i + 1));
+      m.n = m.fig.shapes(this.inst, MAX_SHAPES * (i + 1), m.dressed);
     });
 
     // obstacles: after the bodies in the same buffer
@@ -1238,7 +1298,7 @@ class BodyView extends Figure {
       if (!p.claw) { sprite(p.pos, p.long, SKY, a, 3, 0, p.turn, p.wide); return; }
       for (const k of [-1, 0, 1]) { const t = p.turn + k * 0.42; sprite(add(add(p.pos, this.F, (Math.cos(t) * 0.75 - Math.cos(p.turn) * 0.7) * p.long), side, (Math.sin(t) * 0.75 - Math.sin(p.turn) * 0.7) * p.long), p.long * 0.72, SKY, a, 3, 0, t, 0.24); }
     });
-    this.joints.forEach((j, i) => sprite(j.pos, 0.15 * S, YELLOW, 0.24 * Math.pow(this.loads[i], 1.5) * lum, 0, 0));
+    this.joints.forEach((j, i) => sprite(j.pos, 0.15 * S, YELLOW, (this.wear ? this.wear.cut[2] * 0.10 : 0.24) * Math.pow(this.loads[i], 1.5) * lum, 0, 0));
     for (const t of this.touch) sprite(t.pos, 0.24 * S, SKY, 0.20 * t.glow * lum, 2, 0);
     for (const q of this.ripples) { const e = this.reducedMotion ? 0.35 : 1 - Math.pow(1 - q.age, 2.4); sprite(q.pos, 0.32 * S * (q.warm ? 0.7 : 1), q.warm ? ORANGE : SKY, 0.75 * q.power * Math.pow(1 - q.age, 1.7) * lum, 1, 0.12 + 0.8 * e); }
     for (const a of this.arrows) sprite(a.point, (0.05 + 0.13 * a.age) * S, WHITE, 0.5 * Math.pow(1 - a.age, 3), 0, 0);
@@ -1302,6 +1362,16 @@ class BodyView extends Figure {
     };
     const bodies = () => gl.drawElementsInstanced(gl.TRIANGLES, this.nBody, gl.UNSIGNED_SHORT, 0, this.nInst);
 
+    // a look: one draw call for body, clothes and hair of a figure
+    const wear = this.wear;
+    if (wear) { gl.bindBuffer(gl.UNIFORM_BUFFER, this.bBones); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.pose3, 0, 128 * (this.shown.length + 1)); }
+    const dressed = (pass, coarse, i = 0, on = true) => {
+      if (!wear || !on) return;
+      const u = use(this.pLook), m = coarse ? wear.coarse : wear.fine;
+      gl.uniform1i(u.uPass, pass); gl.uniform3fv(u.uPal, wear.pal); gl.uniform4fv(u.uCut, wear.cut);
+      gl.bindBufferRange(gl.UNIFORM_BUFFER, 1, this.bBones, 512 * i, 448); gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_SHORT, 0);
+      gl.useProgram(this.pBody.p); gl.bindVertexArray(this.vBody);
+    };
     const small = (i, n) => { gl.bindVertexArray(this.vSmall[i]); gl.drawElementsInstanced(gl.TRIANGLES, this.nSmall, gl.UNSIGNED_SHORT, 0, n); };
 
     // shadow map
@@ -1311,7 +1381,7 @@ class BodyView extends Figure {
     let u = use(this.pBody);
     gl.uniform1i(u.uPass, 2);
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2);
-    small(0, this.nInst); this.shown.forEach((m, i) => small(i + 1, m.n)); obstacles(); gl.disable(gl.POLYGON_OFFSET_FILL);
+    small(0, this.nInst); this.shown.forEach((m, i) => small(i + 1, m.n)); obstacles(); dressed(2, true); this.shown.forEach((m, i) => dressed(2, true, i + 1, m.dressed)); gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.bindTexture(gl.TEXTURE_2D, this.tShadow);
     gl.clearColor(0.035, 0.047, 0.07, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -1320,10 +1390,10 @@ class BodyView extends Figure {
     u = use(this.pSky); gl.uniform2f(u.uTan, TAN * aspect, TAN); gl.bindVertexArray(this.vEmpty); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
     u = use(this.pBody); gl.bindVertexArray(this.vBody);
-    if (!this.rough) { gl.uniform1i(u.uPass, 1); gl.frontFace(gl.CW); bodies(); obstacles(); gl.frontFace(gl.CCW); }
+    if (!this.rough) { gl.uniform1i(u.uPass, 1); gl.frontFace(gl.CW); bodies(); obstacles(); dressed(1, true); gl.frontFace(gl.CCW); }
     gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.uniform1i(u.uPass, 0); bodies(); obstacles();
-    this.shown.forEach((m, i) => { gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrames[i]); small(i + 1, m.n); });
+    gl.uniform1i(u.uPass, 0); bodies(); obstacles(); dressed(0, false);
+    this.shown.forEach((m, i) => { gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrames[i]); small(i + 1, m.n); dressed(0, m.away > 4 * this.scale, i + 1, m.dressed); });
     if (this.shown.length) gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrame);
     gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     u = use(this.pFloor); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tGlyph); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tHeight);
@@ -1369,8 +1439,8 @@ class BodyView extends Figure {
     this.ok = false; this.cam = null;
     if (!gl) return;
     c.removeEventListener('webglcontextlost', this.onLost); c.removeEventListener('webglcontextrestored', this.onBack);
-    for (const p of [this.pBody, this.pFloor, this.pSky, this.pSprite, this.pTrail, this.pArrow]) if (p) gl.deleteProgram(p.p);
-    for (const v of [...(this.vSmall || []), this.vBlock, this.vEmpty, this.vBody, this.vSprite, this.vTrail, this.vArrow]) if (v) gl.deleteVertexArray(v);
+    for (const p of [this.pBody, this.pFloor, this.pSky, this.pSprite, this.pTrail, this.pArrow, this.pLook]) if (p) gl.deleteProgram(p.p);
+    for (const v of [...(this.vSmall || []), ...(this.vaos || []), this.vBlock, this.vEmpty, this.vBody, this.vSprite, this.vTrail, this.vArrow]) if (v) gl.deleteVertexArray(v);
     for (const b of this.buffers || []) gl.deleteBuffer(b);
     for (const t of [this.tShadow, this.tGlyph, this.tHeight]) if (t) gl.deleteTexture(t);
     if (this.fShadow) gl.deleteFramebuffer(this.fShadow);

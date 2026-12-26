@@ -1,7 +1,7 @@
 // Play mode: the visitor steers a creature. The keys only set the orders (speed, turn, skill) that the spiking brain hears.
 (() => {
   "use strict";
-  const { EchoUI, BodySim, BodyView, PLAY_SCENE: scene } = window;
+  const { EchoUI, EchoLook, BodySim, BodyView, PLAY_SCENE: scene } = window;
   if (!BodySim || !BodyView || !scene) return;
   const { clamp, reduced } = EchoUI;
   const $ = id => document.getElementById(`p-${id}`), root = document.getElementById("play-mode");
@@ -148,6 +148,7 @@
     for (const button of $("rise").children) button.setAttribute("aria-pressed", (button.dataset.value === "on") === autoGetUp);
     for (const button of $("learning").children) button.setAttribute("aria-pressed", (button.dataset.value === "on") === learning);
     $("learning-box").hidden = !sim.canLearn;
+    $("look").hidden = !EchoLook || creature.key !== "human";
   }
 
   function speedNow() {
@@ -263,6 +264,10 @@
     start();
   });
 
+  EchoLook?.fillRow($("look"));
+  // The row may need more lines on a narrow screen: everything else on the stage starts below it.
+  new ResizeObserver(() => root.style.setProperty("--row", `${$("setup").offsetHeight}px`)).observe($("setup"));
+
   function listenToView() {
     const canvas = $("stage"), fingers = new Map();
     const gap = () => { const [a, b] = [...fingers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
@@ -314,6 +319,7 @@
       if (!sim) {                                   // nothing is built before the mode is first opened
         view = new BodyView($("stage"), { reducedMotion: reduced.matches, follow: "heading" });
         reduced.addEventListener("change", () => { view.reducedMotion = reduced.matches; });
+        EchoLook?.onChange(look => { view.look = look; });
         view.zoom(ZOOM);
         view.orbit(BEHIND, 0);
         listenToView();

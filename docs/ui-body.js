@@ -1,7 +1,7 @@
 // Walk mode: jointed 3D creatures whose spiking brains evolved to walk.
 (() => {
   "use strict";
-  const { EchoUI, BodySim, BodyTrainer, BodyView, BODY_DATA } = window;
+  const { EchoUI, EchoLook, BodySim, BodyTrainer, BodyView, BODY_DATA } = window;
   if (!BodySim || !BodyTrainer || !BodyView || !BODY_DATA) return;
   const { clamp, sum, count, reduced, makeCanvas, fitCanvas, familyColour, drawChart, onSecondClick, colours } = EchoUI;
   const $ = id => document.getElementById(`b-${id}`);
@@ -44,8 +44,8 @@
 
   const NAMES = { gen1: "Untrained", final: "Evolved", notax: "Evolved, free spikes", gradient: "Trained", yours: "Your brain" };
   const nameOf = key => (key === "saved" ? creature.savedName : NAMES[key] || creature.brains[key].label);
-  const TABS = ["watch", "world", "train", "herd", "learn", "brains"];
-  const panel = name => $(name === "brains" ? "brains-panel" : name);
+  const TABS = ["watch", "look", "world", "train", "herd", "learn", "brains"];
+  const panel = name => $(name === "brains" || name === "look" ? `${name}-panel` : name);
   const SENSES = { normal: "It feels its tilt, joints and feet.", numb: "It feels nothing, only its rhythm." };
 
   const touch = matchMedia("(pointer: coarse)").matches;
@@ -164,6 +164,7 @@
       this.replay.addEventListener("click", () => { restart(creature.records[this.brain]); refresh(); });
       this.herd = [];
       this.view = new BodyView(this.canvas, { reducedMotion: reduced.matches });
+      if (EchoLook) this.view.look = EchoLook.look();
       reduced.addEventListener("change", () => { this.view.reducedMotion = reduced.matches; });
       listenToPointer(this);
     }
@@ -996,6 +997,8 @@
     press("support", value => (value === "on") === state.support);
     refreshCommands();
     refreshLearning();
+    $("tab-look").hidden = !EchoLook || creature.key !== "human";
+    if ($("tab-look").hidden && state.tab === "look") state.tab = "watch";
     $("getup-box").hidden = !lanes.some(lane => lane.canGetUp());
     press("auto-getup", value => (value === "on") === state.autoGetUp);
     const flips = lanes.some(lane => lane.canFlip());
@@ -2147,6 +2150,10 @@
     refresh();
   });
   choose("train-in", trainIn);
+  if (EchoLook) {
+    EchoLook.fillPanel($("look-panel"));
+    EchoLook.onChange(look => { for (const { view } of made) view.look = look; });
+  }
   choose("learning", value => { if ((value === "on") !== (state.learning && !state.compare)) setLearning(value === "on"); });
   $("try").addEventListener("click", startTour);
   $("forget").addEventListener("click", () => { lanes[0].act("forget"); lanes[0].meetings = {}; state.tour = null; sayLearned(""); refresh(); });
