@@ -34,7 +34,7 @@ The coloured families, which show whose descendants are taking over, are inspire
 
 <img src="assets/live_walk.png" width="100%" alt="Six evolved variants of the trained human walking together, with leaders, families and a chronicle beside them">
 
-**Play** lets you steer the human, the dog or the raptor yourself: W, A, S and D to walk and turn, Shift to run, G to get up, F for a backflip (human), K to kick yourself. Your keys only give orders for speed and direction; the spiking brain moves the muscles and keeps the balance.
+**Play** lets you steer the human, the dog or the raptor yourself: W, A and D to walk and turn, S to stop and (human) walk backwards, Shift to run, G to get up, F for a backflip (human), K to kick yourself. Your keys only give orders for speed and direction; the spiking brain moves the muscles and keeps the balance.
 
 <img src="assets/live_play.png" width="100%" alt="Play mode: the human runs, with the keys shown on the stage">
 
