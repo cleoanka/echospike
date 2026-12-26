@@ -74,7 +74,7 @@ After a fall it stood again within 6 s in 59% of the cases, against 26%. It pays
 
 <img src="assets/live_flip.png" width="100%" alt="The backflip: crouch, swing the arms, jump, upside down in the air, land on both feet">
 
-**The dog has both kinds of brain.** The default one was trained like the human, with rewards for a foot path and an order of footfalls but no recorded animal movement; it follows speed orders up to 3.5 m/s and turns. In 48 unseen runs per case it never fell undisturbed, and stayed up after an 80% kick in 100% at 1.2 m/s and 94% at 3 m/s, after a full one in 96% and 81%. Its spine, neck and tail move with the stride. If it does go down it gets up with a second spiking brain: in 416 unseen tries, half of them laid on the back or belly first, it stood up and walked on every time. The evolved one stays selectable.
+**The dog has both kinds of brain.** The default one was trained like the human and in the same mix of worlds, with rewards for a foot path and an order of footfalls but no recorded animal movement. It follows speed orders up to 3.5 m/s and turns, also on the spot. Over 24 kinds of world it stays up for 15 s in 97% of the runs, against 83% for its earlier brain, which knew plain ground only; it never fell after two full-strength kicks on plain ground. It gets up with a second spiking brain, on plain ground every time and in 84% over all worlds, against 57%. With 10 kg or more on its back it cannot get up yet. The evolved one stays selectable.
 
 <img src="assets/live_dogup.png" width="100%" alt="The dog rises from its side: chest and front legs first, then the hindquarters">
 
@@ -108,7 +108,7 @@ What did not work: learning to fall less from small random tries and a reward. I
 
 **Train in one world, then in the next.** Choose where training happens (ice, moon, storm, rough ground, obstacles, or your own settings) and change it whenever you like: the brains carry on from what they know. A table shows the metres in every world so far, so you can see what was gained and what was forgotten. *Mix* trains in several worlds at once. In three runs with the dog, training on ice alone cut its walk on normal ground from 24 to 20 m on average; mixing both brought it back to 24 m, and 15 more generations on ice only to 22 m. *My brains* keeps as many named versions as you want, in your browser or as files, and any of them can be trained further.
 
-**Obstacles and loads are physical.** Logs, steps, stones and crates that can be pushed meet the whole body. The creatures cannot see them, only feel them. The human was trained with logs, steps and stones, the dog and the raptor were not: with the obstacle slider at half, the dog fell in 4 of 16 runs of 12 s and the raptor in 3. A pack of up to 20 kg sits on the back with its real mass; all three stand and walk with it.
+**Obstacles and loads are physical.** Logs, steps, stones and crates that can be pushed meet the whole body. The creatures cannot see them, only feel them. The human and the dog were trained with logs, steps and stones, the raptor was not: with the obstacle slider at half, it fell in 3 of 16 runs of 12 s. A pack of up to 20 kg sits on the back with its real mass; all three stand and walk with it.
 
 <img src="assets/live_obstacles.png" width="100%" alt="The human trips over a log on a path with a step and a stone">
 

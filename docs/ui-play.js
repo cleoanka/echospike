@@ -19,7 +19,7 @@
     raptor: { brake: Infinity, coast: 2, top: 3, curve: 2 },
   };
   const SETTLED = 1.5;                              // seconds at full speed until it may turn there
-  // Some bodies cannot turn on the spot: they take small steps while they turn. m/s, as slow as still turns well.
+  // Brains without turnClock cannot turn on the spot: they take small steps while they turn. m/s, as slow as still turns well.
   const STEP = { human: 0, dog: 0.4, raptor: 0.25 };
 
   // Keys by their place on the keyboard, so that they work in every layout.
@@ -58,7 +58,7 @@
     const run = Math.min(top, most), fast = wants("run") ? (turn && settled < SETTLED ? Math.min(curve, run) : run) : Math.min(WALK, run);
     // S stops it. Held on, it walks backwards, if its brain has learned that.
     const back = order.speed < 0 || speedNow() < 0.4 ? Math.min(slowest, 0) : 0;
-    const speed = wants("brake") ? back : wants("forward") ? fast : turn ? STEP[creature.key] || 0 : 0;
+    const speed = wants("brake") ? back : wants("forward") ? fast : turn ? (creature.brain.params?.turnClock ? 0 : STEP[creature.key]) || 0 : 0;
     settled = order.speed === run ? settled + sim.cfg.dtTick : 0;
     return { speed, turn };
   }
