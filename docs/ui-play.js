@@ -14,7 +14,7 @@
   // in m/s per second, everything else at once. top: the order for running, in m/s. curve: the most it is asked for
   // while it turns before it runs at full speed.
   const LIMITS = {
-    human: { brake: Infinity, coast: 3 },
+    human: { brake: Infinity, coast: 3, top: 3.2 },  // faster, the front flip falls more often
     dog: { brake: Infinity, coast: 4 },
     raptor: { brake: Infinity, coast: 2, top: 3, curve: 2 },
   };

@@ -14,11 +14,13 @@
 //   w.getState(out), w.setState(array)   root position 3, quaternion 4, spin 3, velocity 3 (world axes),
 //                            nJoints angles, nJoints speeds: everything the next step depends on,
 //                            apart from pushes that are still being applied
+//   BodySim.world("human", { shape: { legs: 1.1 }, params: { spine: 2 } })   other limb sizes, see SHAPES; another trunk or eyes, see TRUNKS, EYES
 //   w.setMap(map), w.engine.heightAt(x, z), w.engine.slopeAt(x, z)   generated ground, see BodySim.maps
 //   w.push(link, point, impulse, seconds = 0.1)   N s at a world point; link 0 is the root
 //   w.kick(dir, strength)    the page's kick: strength 1 changes the body's velocity by about 1.2 m/s
 //   w.load({ ...brain, getup: secondBrain }), w.env.autoGetUp, w.env.getUp = true   see lie() below
 //   w.load({ ...brain, flip: thirdBrain }), w.env.startFlip = true   see leap() below; the orders are 0 until it is over
+//   w.load({ ...brain, frontflip: fifthBrain })   the same order makes a running body flip forwards, without stopping
 //   w.load({ ...brain, jump: fourthBrain }), w.env.jumpHold = true, then false   see hop() below; the time held sets the height
 //   w.tip(direction, angle, spin)   start in mid-fall: lean towards a direction (radians, 0 forward, + right)
 //   w.fallen(), w.position (x y z of the root), w.effort (summed |torque| in N m of the last substep)
@@ -55,7 +57,8 @@
   function human() {
     return {
       key: "human", label: "Human", blurb: "Two legs, arms and a waist. The hardest to balance.",
-      minHeight: 0.5, physSteps: 2, assist: 1, hold: true, evolve: { motorPool: 2 }, commands: true, speeds: true, kickLink: "waist", nHidden: 64,
+      minHeight: 0.5, physSteps: 2, assist: 1, hold: true, evolve: { motorPool: 2 }, commands: true, speeds: true, kickLink: "waist", nHidden: 64, long: Y,
+      groups: { head: /^neck/, trunk: /^(root|waist|chest)/, arms: /^(shoulder|elbow)/, foot: /^(ankle|toe)/ },
       root: [capsule("pelvis", [0, 0.96, -0.07], [0, 0.96, 0.07], 0.1, 10, { lethal: true })],
       mid: [
         muscle("waist turn", "root", Y, [0, 1.06, 0], [-0.7, 0, 0.7], 100, 8, 12),
@@ -94,7 +97,8 @@
     return {
       key: "dog", label: "Dog", blurb: "Four legs, a spine that bends, a loose tail. The first to walk.",
       minHeight: 0.36, nHidden: 48, commands: true, geneClock: true, speeds: true, kickLink: "spine",
-      own: ANIMAL, scale: animalScale,
+      own: ANIMAL, scale: animalScale, long: X,
+      groups: { trunk: /^(root|spine)/, head: /^(neck|head)/, tail: /^tail/, foot: /^(wrist|hock)/ },
       root: [capsule("pelvis", [-0.33, 0.61, 0], [-0.1, 0.61, 0], 0.115, 8.5, { lethal: true })],
       mid: [
         sprung(40, 3, muscle("spine turn", "root", Y, [0, 0.62, 0], [-0.4, 0, 0.4], 60, 7, 8)),
@@ -140,7 +144,8 @@
     return {
       key: "raptor", label: "Raptor", blurb: "Two legs, and a heavy tail to swing against a fall.",
       minHeight: 0.5, physSteps: 2, assist: 1, nHidden: 48, commands: true, geneClock: true, speeds: true,
-      own: ANIMAL, scale: animalScale,
+      own: ANIMAL, scale: animalScale, long: X,
+      groups: { trunk: /^(root|spine)/, head: /^(neck|head)/, tail: /^tail/, arms: /^(shoulder|elbow)/, foot: /^(ankle out|toes)/ },
       root: [capsule("torso", [-0.13, 0.97, 0], [0.41, 1.02, 0], 0.13, 19, { lethal: true })],
       mid: [
         sprung(12, 0.9, muscle("neck turn", "root", Y, [0.47, 1.08, 0], [-0.8, 0, 0.8], 30, 8, 4)),
@@ -181,6 +186,55 @@
     };
   }
 
+  // Other trunks of the same bodies, each for brains that ask for it in their params. Mass, lengths and the place of
+  // the root stay.
+  const TRUNKS = {
+    /* params.spine 2: the human with a chest that bends, leans and turns, and a neck that nods and turns. All five
+       have muscles, and their senses and motor neurons come at the end of the lists. */
+    spine(plan) {
+      const chest = [0, 1.25, 0], neck = [0, 1.44, 0], added = { added: true }, [turn, lean, waist] = plan.mid, [, ...above] = waist.solids;
+      return {
+        ...plan, kickLink: "chest",
+        mid: [turn, lean,
+          { ...waist, solids: [capsule("torso", [0, 1.16, 0], chest, 0.125, 11, { lethal: true })] },
+          { ...muscle("chest turn", "waist", Y, chest, [-0.3, 0, 0.3], 80, 8, 9), ...added },
+          { ...muscle("chest lean", "chest turn", X, chest, [-0.3, 0, 0.3], 120, 8, 16), ...added },
+          { ...muscle("chest", "chest lean", Z, chest, [-0.35, 0, 0.35], 150, 8, 17,
+                      capsule("torso", chest, [0, 1.34, 0], 0.125, 11, { lethal: true })), ...added },
+          { ...muscle("neck turn", "chest", Y, neck, [-0.85, 0, 0.85], 15, 8, 1), ...added },
+          { ...muscle("neck", "neck turn", Z, neck, [-0.7, 0, 0.6], 30, 8, 2.5, ...above), ...added }],
+        sided: s => plan.sided(s).map(l => (l.parent === "waist" ? { ...l, parent: "chest" } : l)),
+      };
+    },
+    /* params.softSpine: the raptor with a trunk of two halves, held together by springs and dampers; the brain neither
+       moves nor feels these two joints. */
+    soft(plan) {
+      const spot = [0.14, 0.995, 0], quiet = { quiet: true }, front = l => (["neck turn", "shoulder"].includes(l.name) ? { ...l, parent: "spine" } : l);
+      return {
+        ...plan, rootAt: spot, packLike: plan.root,
+        root: [capsule("torso", [-0.13, 0.97, 0], spot, 0.13, 9.5, { lethal: true })],
+        mid: [
+          { ...passive("spine swing", "root", Y, spot, [-0.3, 0, 0.3], 45, 7), ...quiet },
+          { ...passive("spine", "spine swing", Z, spot, [-0.3, 0.24, 0.3], 140, 13, // the rest angle carries the weight of the front half
+                       capsule("torso", spot, [0.41, 1.02, 0], 0.13, 9.5, { lethal: true })), ...quiet },
+          ...plan.mid.map(front)],
+        sided: s => plan.sided(s).map(front),
+      };
+    },
+  };
+  const trunkOf = (key, params) => (key === "human" && params?.spine === 2 ? "spine" : key === "raptor" && params?.softSpine ? "soft" : "");
+
+  /* params.eyes: sight, for brains that ask for it. Rays start between the eyes and turn with the head: three rows that
+     meet flat ground near, in the middle and far ahead when the body stands in the pose of the plan, from left to right.
+     Each ray tells how much higher or lower the thing that it meets is than the body expects, see look() below. */
+  const EYES = {
+    ahead: [0.5, 1.2, 2.5], sideways: [0, 10, 20, 30], // metres, and degrees to either side
+    every: 3,    // ticks from look to look
+    most: 0.3,   // metres of height difference at which a neuron fires at its fastest
+    least: 0.02, // and below which it is silent
+    reach: 6, rows: ["near", "middle", "far"],
+  };
+  const withEyes = params => !!params?.eyes;
   const PLANS = [dog(), raptor(), human()];
 
   // Settings shared by all bodies.
@@ -243,18 +297,60 @@
     return { at: s.at, I: [y + z, x + z, x + y, 0, 0, 0] };
   }
 
+  // Limb sizes: factors around 1, and 1 is the body as it is drawn. height scales everything; legs, arms and
+  // trunk the length of these parts; width how thick the limbs and the trunk are, and how far apart the two sides.
+  const SHAPES = [
+    { key: "height", label: "Height" }, { key: "legs", label: "Legs" }, { key: "arms", label: "Arms" },
+    { key: "trunk", label: "Trunk" }, { key: "width", label: "Width" },
+  ].map(s => ({ ...s, min: 0.75, max: 1.3, step: 0.01, value: 1, unit: "x" }));
+  function shapeOf(shape) { // all five, held within their limits
+    return Object.fromEntries(SHAPES.map(({ key, min, max, value }) => {
+      const v = Number(shape?.[key] ?? value);
+      return [key, Number.isFinite(v) ? Math.min(Math.max(v, min), max) : value];
+    }));
+  }
+  const bulk = s => (s.shape === "capsule" ? s.r * s.r * (Math.hypot(...add(s.b, s.a, -1)) + 4 * s.r / 3) : s.shape === "sphere" ? s.r ** 3 : s.half[0] * s.half[1] * s.half[2]);
+  /* Give the links of a plan other sizes. Every link belongs to a part of the body, and everything that is fixed
+     to it, its solids and the joints of the next links, moves away from its own joint by the factors of that part
+     along x, y and z. Mass goes with volume. A muscle pulls with its cross-section at a lever as long as it is
+     thick, so its torque, its stiffness and the springs of the tendons go with thickness cubed. */
+  function resize(links, plan, { height: h, legs, arms, trunk, width }) {
+    const thick = h * width, along = (long, side = thick) => [0, 1, 2].map(k => (k === plan.long ? long : side));
+    const rules = { // factors along x, y, z and of the radii
+      trunk: [along(h * trunk), thick], tail: [[h * trunk, h * trunk, thick], thick], head: [[h, h, h], h],
+      legs: [[h * legs, h * legs, thick], thick], arms: [[h * arms, h * arms, thick], thick], foot: [[h, h, thick], h],
+    };
+    const from = links.map(l => l.at || weigh(l.solids[0]).at), to = [from[0]];
+    return links.map((l, i) => {
+      const name = l.name.replace(/^(left|right) /, ""), group = Object.keys(plan.groups).find(k => plan.groups[k].test(name)) || "legs";
+      const [by, round] = rules[group], above = links.findIndex(p => p.name === l.parent);
+      if (i > 0) to[i] = add(to[above], add(from[i], from[above], -1).map((v, k) => v * links[above].by[k]));
+      l.by = by;
+      const spot = p => add(to[i], add(p, from[i], -1).map((v, k) => v * by[k]));
+      const solids = l.solids.map(s => {
+        const r = s.r * (s.role === "neck" || s.role === "head" ? h : round);
+        const next = s.shape === "capsule" ? { ...s, a: spot(s.a), b: spot(s.b), r } : s.shape === "sphere" ? { ...s, at: spot(s.at), r }
+          : { ...s, at: spot(s.at), half: s.half.map((v, k) => v * by[k]) };
+        next.mass = s.mass * bulk(next) / bulk(s);
+        return next;
+      });
+      const power = (group === "head" ? h : thick) ** 3, times = {};
+      for (const key of ["max", "kd", "spring", "damp"]) if (l[key] !== undefined) times[key] = l[key] * power;
+      return { ...l, ...times, at: i > 0 ? to[i] : l.at, solids };
+    });
+  }
+
   // Where a pack sits, in the frame of the trunk's link: the edge that stays in place, the way the pack
   // grows from there with its weight, and its proportions. An upright body wears it behind, hanging down
   // from the shoulders; the others have it flat on the back, from the front end of the trunk backwards.
-  function packSpot(parts, link) {
-    const { at: [x, y, z], turn, size: [r, half] } = parts.find(p => p.link === link);
+  function packSpot({ at: [x, y, z], turn, size: [r, half] }, link) {
     return Math.abs(turn[4]) > 0.7 ? { link, at: [x - r, y + half + 0.08, z], grow: [-1, -1, 0], shape: [0.155, 0.45, 0.29] }
       : { link, at: [x + half, y + r - 0.02, z], grow: [-1, 1, 0], shape: [1.1, 0.35, 1] };
   }
 
   // Turn a plan into flat tables for the engine and the page.
-  function compile(plan) {
-    const links = [{ name: "root", side: 0, parent: -1, at: null, solids: plan.root }];
+  function compile(plan, shape = null, trunk = "", sees = false) {
+    let links = [{ name: "root", side: 0, parent: -1, at: plan.rootAt || null, solids: plan.root }];
     for (const l of plan.mid) links.push({ ...l, side: 0 });
     for (const side of [-1, 1]) {
       const label = side < 0 ? "left" : "right", own = new Set(plan.sided(side).map(l => l.name));
@@ -262,6 +358,7 @@
         links.push({ ...l, side, name: `${label} ${l.name}`, parent: own.has(l.parent) ? `${label} ${l.parent}` : l.parent });
       }
     }
+    if (shape) links = resize(links, plan, shape);
     const parts = [], touch = [], sensors = [], blocks = [], out = [];
     links.forEach((l, index) => {
       let mass = 0, com = [0, 0, 0];
@@ -348,6 +445,15 @@
       for (const b of blocks) if (a.side < 0 && b.side > 0) pairs.push([a.link, ...a.a, ...a.b, a.r, b.link, ...b.a, ...b.b, b.r]);
     }
 
+    // how high the middle of the root is above the soles in the pose of the plan; the fall rule goes with it
+    const places = [];
+    out.forEach((l, i) => { places[i] = l.parent < 0 ? [0, 0, 0] : add(places[l.parent], l.off); });
+    const rootHeight = -Math.min(...touch.map(([link, , y, , r]) => places[link][1] + y - r));
+
+    // the solid that carries the pack: with a soft trunk it lies on the back of the undivided trunk
+    const kickLink = Math.max(out.findIndex(l => l.name === plan.kickLink), 0);
+    const carrier = plan.packLike ? body(plan.key, shape).parts.find(p => p.link === 0) : parts.find(p => p.link === kickLink);
+
     // Senses and motor neurons come in mirror pairs. The first ones lie on the midline and are
     // their own mirror image, then come all of the left side and all of the right side.
     const mid = ["lean forward", "lean back", "spin forward", "spin back", "drift forward", "drift back"];
@@ -363,9 +469,10 @@
       for (const n of [plus, minus]) if (!list.includes(n)) list.push(n);
     };
     const bare = name => name.replace(/^(left|right) /, "");
-    const hinges = out.map((l, link) => ({ ...l, link })).slice(1);
-    for (const l of hinges) enlist(l, bare(l.name), mid, sided);
-    if (plan.speeds) for (const l of hinges) enlist(l, `${bare(l.name)} speed`, mid, sided);
+    const inBrain = out.map((l, link) => ({ ...l, link })).filter((l, i) => i > 0 && !links[i].quiet); // the brain knows nothing of the quiet ones
+    const first = inBrain.filter(l => !links[l.link].added), last = inBrain.filter(l => links[l.link].added), hinges = [...first, ...last];
+    for (const l of first) enlist(l, bare(l.name), mid, sided);
+    if (plan.speeds) for (const l of first) enlist(l, `${bare(l.name)} speed`, mid, sided);
     for (const l of hinges) if (l.kd) enlist(l, bare(l.name), motorMid, motorSided);
     for (const s of sensors) {
       const list = s.side ? sided : mid, name = `${bare(s.name)} load`;
@@ -376,12 +483,31 @@
       mid.push("order speed", "order speed fast", "order flip");
       sided.push("order turn");
     }
+    for (const name of ["", " speed"]) for (const l of last) enlist(l, bare(l.name) + name, mid, sided);
+    // what each ray sees above and below the expected ground; the middle rays are their own mirror images
+    if (sees) {
+      for (const row of EYES.rows) {
+        EYES.sideways.forEach((_, n) => (n ? sided : mid).push(...["higher", "lower"].map(way => `sight ${row}${n ? ` ${n}` : ""} ${way}`)));
+      }
+    }
     const finder = (midline, sides) => (name, side) =>
       (midline.includes(name) ? midline.indexOf(name) : midline.length + (side > 0 ? sides.length : 0) + sides.indexOf(name));
     const senseAt = finder(mid, sided), motorAt = finder(motorMid, motorSided);
     const pairOf = (l, name, find) => {
       const [plus, minus, a, b] = ways(l, name);
       return { link: l.link, plus: find(plus, a), minus: find(minus, b) };
+    };
+    // the rays in the frame of the link of the head; their directions are the same for all limb sizes
+    const makeEyes = () => {
+      const head = parts.find(p => p.role === "head"), [r] = head.size, rays = [];
+      const up = shape ? body(plan.key, null, { eyes: true }).eyes.height : places[head.link][1] + head.at[1] + 0.2 * r + rootHeight;
+      EYES.rows.forEach((row, n) => {
+        for (let k = -EYES.sideways.length + 1; k < EYES.sideways.length; k++) {
+          const a = Math.sign(k) * EYES.sideways[Math.abs(k)] * Math.PI / 180, down = Math.atan2(up, EYES.ahead[n]), name = `sight ${row}${k ? ` ${Math.abs(k)}` : ""}`;
+          rays.push({ row: n, column: k, dir: [Math.cos(down) * Math.cos(a), -Math.sin(down), Math.cos(down) * Math.sin(a)], plus: senseAt(`${name} higher`, k), minus: senseAt(`${name} lower`, k) });
+        }
+      });
+      return { ...EYES, height: up, link: head.link, from: [head.at[0] + 0.8 * r, head.at[1] + 0.2 * r, head.at[2]], rays };
     };
     const both = names => ["left", "right"].flatMap(s => names.map(n => `${s} ${n}`));
     return {
@@ -391,14 +517,15 @@
       angles: hinges.map(l => pairOf(l, bare(l.name), senseAt)),
       speeds: plan.speeds ? hinges.map(l => pairOf(l, `${bare(l.name)} speed`, senseAt)) : [],
       muscles: hinges.filter(l => l.kd).map(l => pairOf(l, bare(l.name), motorAt)),
-      minHeight: plan.minHeight, startAssist: plan.assist || 0, hold: !!plan.hold, evolve: plan.evolve || {}, commands: !!plan.commands,
-      kickLink: Math.max(out.findIndex(l => l.name === plan.kickLink), 0),
+      minHeight: shape ? plan.minHeight * rootHeight / bodies[plan.key].rootHeight : plan.minHeight, rootHeight,
+      shape: shape || shapeOf(), trunk, eyes: sees ? makeEyes() : null, startAssist: plan.assist || 0, hold: !!plan.hold, evolve: plan.evolve || {}, commands: !!plan.commands,
+      kickLink,
       nMid: mid.length, nSided: sided.length, nMidWays: motorMid.length, nSideWays: motorSided.length,
       nIn: mid.length + 2 * sided.length, nMotor: motorMid.length + 2 * motorSided.length, nHidden: plan.nHidden,
       inputNames: [...mid, ...both(sided)], motorNames: [...motorMid, ...both(motorSided)],
       // senses that come from inside, not from the body: pacemaker and orders
       inner: [...mid, ...sided, ...sided].map(n => (/^(clock|order) /.test(n) ? 1 : 0)),
-      pack: packSpot(parts, Math.max(out.findIndex(l => l.name === plan.kickLink), 0)),
+      pack: packSpot(carrier, kickLink),
       // where the engine puts the senses that are not joints
       at: { clock: senseAt("clock A", -1), order: plan.commands ? senseAt("order speed", 0) : -1,
             turn: plan.commands ? senseAt("order turn", -1) : -1 },
@@ -451,7 +578,7 @@
     // strength scales the muscles, cargo is kg on the back, wind N sideways, sag the delay of the senses in s
     const env = { gravity: cfg.gravity, friction: cfg.friction, strength: 1, cargo: 0, wind: 0, clutter: 0, tall: 1, stairs: 0, sag: 0, terrain: 0, autoGetUp: false, getUp: false, startFlip: false, learning: false,
                   pushGap: cfg.pushGap, spikeCost: cfg.spikeCost, pushes: 0, assist: 0, numb: false,
-                  tilt: 0, nx: 0, ny: 1, level: 0, speed: 0, turn: 0, flip: 0, jumpHold: false, jump: 0 };
+                  tilt: 0, nx: 0, ny: 1, level: 0, speed: 0, turn: 0, flip: 0, jumpHold: false, jump: 0, eyes: true };
 
     function pose() {
       const x = quat[0], y = quat[1], z = quat[2], w = quat[3];
@@ -1435,6 +1562,7 @@
       own.listen = params.listen ?? null; // s for which it listens first
       own.window = params.phase || null; // [from, to] of the pacemaker in which it may take over, in cycles; left and right are alike
       own.fastest = params.fastest || 0; // m/s from which it can do it
+      own.slowest = params.slowest ?? 2.2; // and, for the front flip, the least it needs
       own.gather = params.gather || 0.8; // s for the highest jump
     }
     tune();
@@ -1444,8 +1572,8 @@
     // what depends on the numbers of hidden neurons and of motor neurons per direction (the pool),
     // which may differ from brain to brain
     let net = { H: 0, K: 0 };
-    // the brain for walking and, if there are any, one for getting up, one for the flip and one for the jump
-    const seats = [{ net, own }, ...[1, 2, 3].map(() => ({ net: { H: 0, K: 0 }, own: constants() }))];
+    // the brain for walking and, if there are any, one for getting up, one for the flip, one for the jump and one for the front flip
+    const seats = [{ net, own }, ...[1, 2, 3, 4].map(() => ({ net: { H: 0, K: 0 }, own: constants() }))];
     function use(n) {
       ({ net, own } = seats[n]);
       if (!own.leak) tune();
@@ -1508,7 +1636,7 @@
     const calmness = { on: false, jerk: 0, shake: 0, slow: new Float64Array(N), slower: new Float64Array(N), last: new Float64Array(NM) };
     const life = { rising: false, down: 0, standing: 0, falls: 0, getUps: 0, stretch: 0, stretchStart: 0, longest: 0, kickTime: -9, time: 0, distance: 0, spikes: 0, spent: 0, tilt: 0, fell: false, fallTime: 0, hertz: 1,
                    base: 0, spikeCost: 0, effort: 0, tickSpikes: 0, pushed: false, kicks: 0, facing: 0, phase: 0,
-                   flip: null, flipTime: 0, aloft: 0, turned: 0, over: false, flips: 0, flipsLanded: 0,
+                   flip: null, flipWay: 1, flipTime: 0, aloft: 0, turned: 0, over: false, flips: 0, flipsLanded: 0, // flipWay: 1 back, -1 front
                    jump: null, jumpTime: 0, charge: 0, held: 0, high: 0, highest: 0, jumps: 0, jumpsLanded: 0 };
     const push0 = { link: 0, point: new Float64Array(3), impulse: new Float64Array(3) };
     let rng = 0, nextPush = 0, steps = 0, nFired = 0, startX = 0, work = 0, stand = 1;
@@ -1574,11 +1702,13 @@
       life.down = life.standing = life.falls = life.getUps = life.stretch = life.stretchStart = life.longest = 0;
       life.rising = false;
       life.flip = null;
+      life.flipWay = 1;
       life.flips = life.flipsLanded = life.jumps = life.jumpsLanded = life.charge = life.high = life.highest = 0;
       life.jump = null;
       ear.seat = env.jump = 0;
+      back.on = false;
       env.getUp = env.startFlip = env.jumpHold = pressed = false;
-      if (seats[2].net.H) env.flip = 0; // the last life may have ended in a flip
+      if (seats[2].net.H || seats[4].net.H) env.flip = 0; // the last life may have ended in a flip
       habit.resting = habit.error = habit.ordered = 0;
       pause(HABIT.warm);
       stand = base[1];
@@ -1692,6 +1822,12 @@
         hinges(cfg.speeds, qd, false, scale.speed);
         for (let s = 0; s < NS; s++) sense[cfg.sensors[s].sense] = load[s] / scale.load;
       }
+      if (eyes && env.eyes && !env.numb) {
+        for (let n = 0; n < eyes.rays.length; n++) {
+          const { plus, minus } = eyes.rays[n], v = sight.value[n];
+          if (abs(v) > eyes.least) sense[v > 0 ? plus : minus] = abs(v) / eyes.most; // at most 1 counts
+        }
+      }
       // the pacemaker: sine and cosine; the right side gets them half a cycle later
       const c = cfg.at.clock;
       if (hertz() > 0 || (own.holdClock && !life.rising)) {
@@ -1706,6 +1842,84 @@
         if (env.jump > 0) { sense[o] = env.jump; sense[o + 1] = 0; }
         pair(cfg.at.turn + sideIn, cfg.at.turn, env.turn / cfg.command.turn);
       }
+    }
+
+    /* Eyes. A look follows every ray from the head to the first thing it meets: ground or obstacle, not the own limbs.
+       What the body expects is flat, level ground under its lowest sole. Where that is it knows from its joint angles and
+       from the lean of its pelvis, which it feels. The value is how much higher (or, below 0, lower) than that plane the
+       met point is, in metres. */
+    const eyes = cfg.eyes, sight = eyes && { from: new Float64Array(3), to: new Float64Array(3 * eyes.rays.length), value: new Float64Array(eyes.rays.length) };
+    const close = []; // the obstacles near enough to be seen
+    function look() {
+      const { link, from, rays, reach: most } = eyes, { to, value } = sight, w = 9 * link, k = 3 * link;
+      const [x, y, z] = [0, 1, 2].map(r => base[r] + pos[k + r] + rot[w + 3 * r] * from[0] + rot[w + 3 * r + 1] * from[1] + rot[w + 3 * r + 2] * from[2]);
+      sight.from[0] = x; sight.from[1] = y; sight.from[2] = z;
+      let sole = Infinity;
+      for (let c = 0; c < C; c++) if (cSensor[c] >= 0) sole = min(sole, reach(c));
+      const up = y - base[1] - sole, rough = land !== null || env.terrain > 0;
+      close.length = 0;
+      for (let o = 0; o < obs.n; o++) {
+        const a = obs.pos[3 * o] - x, b = obs.pos[3 * o + 2] - z, far = most / 2 + obs.bound[o];
+        if (a * a + b * b < far * far) close.push(o);
+      }
+      for (let n = 0; n < rays.length; n++) {
+        const d = rays[n].dir, dx = rot[w] * d[0] + rot[w + 1] * d[1] + rot[w + 2] * d[2], dy = rot[w + 3] * d[0] + rot[w + 4] * d[1] + rot[w + 5] * d[2];
+        const dz = rot[w + 6] * d[0] + rot[w + 7] * d[1] + rot[w + 8] * d[2];
+        // only from 0.8 m above the expected ground to 0.7 m below it: what is beyond is at the limit anyway
+        const end = dy < -0.01 ? min((up + 0.7) / -dy, most) : most;
+        let s = dy < -0.01 ? min(max((up - 0.8) / -dy, 0), end) : 0, met = false;
+        if (!rough) { // one plane
+          const fall = dx * env.nx + dy * env.ny, above = x * env.nx + y * env.ny - env.level;
+          const at = fall < -1e-6 ? above / -fall : Infinity;
+          met = at < end;
+          s = met ? max(at, 0) : end;
+        } else { // four steps that stop short of every slope below 0.7, then two along the line through the last two points
+          const steep = 0.7 * sqrt(dx * dx + dz * dz) - dy;
+          let gap = y + s * dy - heightAt(x + s * dx, z + s * dz), last = s, before = gap;
+          for (let i = 0; i < 6; i++) {
+            if (gap <= 0.005 && i < 4) break;
+            const step = i < 4 || before - gap < 1e-6 ? gap / max(steep, 0.1) : gap * (s - last) / (before - gap);
+            last = s;
+            before = gap;
+            s = min(max(s + step, 0), end);
+            gap = y + s * dy - heightAt(x + s * dx, z + s * dz);
+            if (s >= end && gap > 0) break;
+          }
+          met = gap < 0.05;
+        }
+        for (const o of close) {
+          const at = cross(o, x, y, z, dx, dy, dz);
+          if (at < s) { s = at; met = true; }
+        }
+        to[3 * n] = x + s * dx; to[3 * n + 1] = y + s * dy; to[3 * n + 2] = z + s * dz;
+        const rise = up + s * dy; // where nothing is expected and nothing is met there is nothing to tell
+        value[n] = met ? rise : min(rise, 0);
+      }
+    }
+    // Metres along a ray of length 1 to an obstacle, or Infinity.
+    function cross(o, x, y, z, dx, dy, dz) {
+      const a = 3 * o, w = 9 * o, R = obs.rot, size = obs.size, ex = x - obs.pos[a], ey = y - obs.pos[a + 1], ez = z - obs.pos[a + 2];
+      const along = ex * dx + ey * dy + ez * dz, off = ex * ex + ey * ey + ez * ez - along * along, bound = obs.bound[o];
+      if (off > bound * bound || along > 0) return Infinity;
+      const ball = (b, c) => { const h = b * b - c; return h < 0 ? Infinity : -b - sqrt(h); }; // s^2 + 2 b s + c = 0
+      if (obs.shape[o] === SPHERE) return ball(along, off + along * along - size[a] * size[a]);
+      const px = R[w] * ex + R[w + 3] * ey + R[w + 6] * ez, py = R[w + 1] * ex + R[w + 4] * ey + R[w + 7] * ez, pz = R[w + 2] * ex + R[w + 5] * ey + R[w + 8] * ez;
+      const vx = R[w] * dx + R[w + 3] * dy + R[w + 6] * dz, vy = R[w + 1] * dx + R[w + 4] * dy + R[w + 7] * dz, vz = R[w + 2] * dx + R[w + 5] * dy + R[w + 8] * dz;
+      if (obs.shape[o] === BOX) {
+        let near = -Infinity, far = Infinity;
+        const slab = (p, v, h) => {
+          const m = 1 / (abs(v) < 1e-9 ? 1e-9 : v), t = -p * m, r = h * abs(m);
+          near = max(near, t - r);
+          far = min(far, t + r);
+        };
+        slab(px, vx, size[a]); slab(py, vy, size[a + 1]); slab(pz, vz, size[a + 2]);
+        return near < far && near > 0 ? near : Infinity;
+      }
+      // a log: its round side, or the ball at the end that is nearer; its axis is y
+      const r = size[a], half = size[a + 1], q = max(vx * vx + vz * vz, 1e-9), s = ball((px * vx + pz * vz) / q, (px * px + pz * pz - r * r) / q);
+      if (s === Infinity || abs(py + s * vy) <= half) return s;
+      const end = py + s * vy > 0 ? half : -half, oy = py - end;
+      return ball(px * vx + oy * vy + pz * vz, px * px + oy * oy + pz * pz - r * r);
     }
 
     // The senses of up to 0.2 s ago, for a body whose nerves are slow.
@@ -1870,6 +2084,48 @@
       ear.charge.set(charge);
       charge.set(ear.mine);
     }
+    /* After a flip out of a run the walking brain goes on running. So it listens, too, from the moment the body is
+       upright again: it gets its own senses and orders, its pacemaker runs on from the place in the step where the
+       legs are, and only its muscles are not connected yet. */
+    const back = { on: false, fired: 0, charge: new Float64Array(NI), mine: new Float64Array(NI), late: new Float64Array(LAGS * NI), speed: 0, turn: 0 };
+    const hips = ["left hip", "right hip"].map(n => links.findIndex(l => l.name === n));
+    function awaken() {
+      const { net: { H, vH, vM, active } } = seats[0], [l, r] = hips, ahead = 0.6; // rad by which the hips follow the pacemaker in a run
+      back.on = H > 0;
+      back.fired = 0;
+      back.charge.fill(0.5);
+      back.late.set(past);
+      for (const a of [vH, vM, active]) a.fill(0);
+      if (l < 0 || r < 0 || !own.byOrder) return;
+      use(0);
+      const keep = env.speed;
+      env.speed = back.speed;
+      if (hertz() > 0) life.phase = (atan2((qd[r] - qd[l]) / (2 * Math.PI * hertz()), q[l] - q[r]) - ahead + 4 * Math.PI) % (2 * Math.PI);
+      env.speed = keep;
+      use(life.flipWay < 0 ? 4 : 2);
+    }
+    function recall(t) { // before the flying brain thinks, as in listen
+      const seat = life.flipWay < 0 ? 4 : 2, fired = nFired, { speed, turn, flip } = env;
+      back.mine.set(charge);
+      charge.set(back.charge);
+      env.speed = back.speed;
+      env.turn = back.turn;
+      env.flip = 0;
+      nFired = back.fired;
+      [past, back.late] = [back.late, past];
+      use(0);
+      think(t);
+      life.phase = (life.phase + 2 * Math.PI * hertz() * dt) % (2 * Math.PI);
+      use(seat);
+      [past, back.late] = [back.late, past];
+      back.fired = nFired;
+      nFired = fired;
+      env.flip = flip;
+      env.turn = turn;
+      env.speed = speed;
+      back.charge.set(charge);
+      charge.set(back.mine);
+    }
     const pace = () => sqrt(vel[3] * vel[3] + vel[5] * vel[5]);
     // Whether now is a good moment: it has listened long enough and the step is right, or the body stands.
     function ripe() {
@@ -1986,15 +2242,20 @@
     // for half a second: then "landed", or "failed" if it fell or did not turn over in the air. Both are
     // kept for a second. A brain that listens (see above) flips out of the walk: then "slowing" lasts only until
     // the body is slow enough for it and the step is right.
+    // In a run a body with a brain for it flips forwards instead: that one takes over in the run, is ordered nothing but
+    // the flip, and gives the body back as soon as it is on its feet again, to the walking brain that has listened.
+    const FRONT = { soonest: 1, longest: 2.5, hop: 0.12, calm: 0.06, tall: 0.9, upright: 0.95, turn: 5.2, awake: 0.75 }; // s and shares
     const FLIP = { order: 1.6, hop: 0.09, soonest: 1.2, longest: 4, turn: 5.5 }; // s and rad
     const inFlip = () => life.flip === "ready" || life.flip === "air" || life.flip === "landing";
     function leap() {
       const before = life.flip;
       if (env.startFlip) {
         env.startFlip = false;
-        if (!life.fell && !inHand() && before !== "slowing" && !inFlip() && !busy()) {
+        const front = seats[4].net.H > 0 && pace() >= seats[4].own.slowest && env.speed > 0;
+        if (!life.fell && !inHand() && before !== "slowing" && !inFlip() && !busy() && (front || seats[2].net.H)) {
           begin("slowing");
-          if (seats[2].own.listen !== null) attend(2);
+          life.flipWay = front ? -1 : 1;
+          if (front || seats[2].own.listen !== null) attend(front ? 4 : 2);
         }
       }
       if (!life.flip) return;
@@ -2006,6 +2267,15 @@
         if (life.fell || inHand() || life.flipTime > 5) {
           life.flip = null;
           ear.seat = 0;
+        } else if (ear.seat === 4) {
+          const { slowest, fastest, listen: least } = seats[4].own;
+          env.speed = min(max(env.speed, slowest), max(fastest, slowest)); // it runs on
+          ear.time += cfg.dtTick;
+          if ((ear.time > (least || 0) + cfg.dtTick - 1e-9) && ripe()) {
+            takeOver();
+            begin("ready");
+            life.flips++;
+          }
         } else if (ear.seat === 2) {
           const { fastest } = seats[2].own;
           env.speed = min(max(env.speed, 0), fastest); // not faster than it can, and never backwards
@@ -2024,23 +2294,36 @@
           }
         }
       } else if (inFlip()) {
-        const t = life.flipTime - cfg.dtTick;
+        const t = life.flipTime - cfg.dtTick, front = life.flipWay < 0;
         life.aloft = onFoot ? 0 : life.aloft + cfg.dtTick;
-        if (life.flip === "ready" && life.aloft > FLIP.hop) life.flip = "air";
-        else if (life.flip === "air" && onFoot) life.flip = "landing";
-        life.turned += cfg.dtTick * (vel[0] * rot[2] + vel[1] * rot[5] + vel[2] * rot[8]);
+        if (life.flip === "ready" && life.aloft > (front ? FRONT.hop : FLIP.hop)) life.flip = "air";
+        else if (life.flip === "air" && onFoot && (!front || life.over)) life.flip = "landing";
+        life.turned += life.flipWay * cfg.dtTick * (vel[0] * rot[2] + vel[1] * rot[5] + vel[2] * rot[8]);
         if (!onFoot && rot[4] < -0.7) life.over = true;
-        life.standing = t > FLIP.soonest && tall && rot[4] > 0.98 && !inHand() ? life.standing + cfg.dtTick : 0;
-        if (life.fell || life.standing > 0.49 || t > FLIP.longest) {
-          const landed = !life.fell && life.standing > 0.49 && life.over && life.turned > FLIP.turn;
+        if (front) {
+          back.speed = env.speed;
+          back.turn = env.turn;
+          if (!back.on && life.over && t > FRONT.awake && rot[4] > 0.5) awaken();
+          life.standing = t > FRONT.soonest && back.on && high() > FRONT.tall * stand && rot[4] > FRONT.upright && !inHand() && onFoot ? life.standing + cfg.dtTick : 0;
+        } else life.standing = t > FLIP.soonest && tall && rot[4] > 0.98 && !inHand() ? life.standing + cfg.dtTick : 0;
+        const calmed = life.standing > (front ? FRONT.calm - 1e-9 : 0.49);
+        if (life.fell || calmed || t > (front ? FRONT.longest : FLIP.longest)) {
+          const landed = !life.fell && calmed && life.over && life.turned > (front ? FRONT.turn : FLIP.turn);
           begin(landed ? "landed" : "failed");
           if (landed) life.flipsLanded++;
           use(0);
-          calm();
+          if (back.on && !life.fell) { // it has listened and goes on with its thoughts as they are
+            charge.set(back.charge);
+            past.set(back.late);
+            nFired = back.fired;
+            net.vM.fill(0);
+            net.active.fill(0);
+          } else calm();
+          back.on = false;
         }
       } else if (life.flipTime > 1) life.flip = null;
       env.flip = inFlip() ? max(1 - life.flipTime / FLIP.order, 0) : 0;
-      if (inFlip() || (life.flip === "slowing" && ear.seat !== 2)) env.speed = env.turn = 0;
+      if (inFlip() || (life.flip === "slowing" && ear.seat === 0)) env.speed = env.turn = 0;
     }
     function begin(what) {
       life.flip = what;
@@ -2206,12 +2489,13 @@
 
     // One tick: sense, think and move T times. A fallen body goes limp and stays in the world.
     function tick(silent) {
-      if (seats[2].net.H) leap();
+      if (seats[2].net.H || seats[4].net.H) leap();
       if (seats[3].net.H) hop();
       if (life.fell && seats[1].net.H) lie();
       if (obs.n > 0) carryOn();
       const alive = !life.fell || life.rising, tone = alive ? 1 : max(1 - life.down / 0.3, 0.03), wasUp = !life.fell;
       let spikes = 0, effort = 0;
+      if (eyes && env.eyes && alive && steps % (eyes.every * T) === 0) look();
       life.pushed = false;
       if (!life.fell && env.pushes > 0 && life.time >= nextPush) {
         const angle = 2 * Math.PI * random(), size = env.pushes * between(cfg.pushSize);
@@ -2221,6 +2505,7 @@
       for (let t = 0; t < T; t++) {
         if (alive && !silent) {
           if (ear.seat) listen(t);
+          if (back.on) recall(t);
           spikes += think(t);
           for (let n = 0; n < NM; n++) {
             const m = cfg.muscles[n];
@@ -2290,7 +2575,7 @@
     return { loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, teach, remember, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
              get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
-             tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, setLand, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, high, jumpGather: () => seats[3].own.gather, inJump, clearance, ear, onMap: () => land !== null, slopeAt: (x, z) => { heightAt(x, z); return [slope[0] - env.nx / env.ny, slope[1]]; }, calmness, retime: () => { startX = feetX(); } };
+             tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, sight, look, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, setLand, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, high, jumpGather: () => seats[3].own.gather, inJump, clearance, ear, onMap: () => land !== null, slopeAt: (x, z) => { heightAt(x, z); return [slope[0] - env.nx / env.ny, slope[1]]; }, calmness, retime: () => { startX = feetX(); } };
   }
 
   /* ---------------------------------------------------------------- the bodies */
@@ -2303,9 +2588,17 @@
     return { ...(athlete && { athlete }), ...brainsOf(key) };
   };
   const brainsOf = key => window.BODY_DATA?.bodies?.[key]?.brains || {};
-  const body = key => {
+  // The tables of a body, for other limb sizes or another trunk too; the last few are kept.
+  const others = new Map();
+  const body = (key, shape, params) => {
     if (!Object.hasOwn(bodies, key)) throw new Error(`unknown body: ${key}`);
-    return bodies[key];
+    const full = shapeOf(shape), sizes = Object.values(full), usual = sizes.every(v => v === 1), trunk = trunkOf(key, params), sees = withEyes(params), name = `${key} ${sizes} ${trunk} ${sees}`;
+    if (usual && !trunk && !sees) return bodies[key];
+    const plan = PLANS.find(p => p.key === key), made = others.get(name) || compile(trunk ? TRUNKS[trunk](plan) : plan, usual ? null : full, trunk, sees);
+    others.delete(name); // the newest one goes to the end
+    others.set(name, made);
+    if (others.size > 40) others.delete(others.keys().next().value);
+    return made;
   };
 
   // Which entry is the mirror image of which: for links, senses and directions of the muscles.
@@ -2317,8 +2610,8 @@
   }
 
   // The raw world described at the top of this file.
-  function world(key, { seed = 1 } = {}) {
-    const cfg = body(key), e = makeEngine(cfg), { q, qd, base, quat, vel, rot, load, env } = e;
+  function world(key, { seed = 1, shape, params } = {}) {
+    const cfg = body(key, shape, params), e = makeEngine(cfg), { q, qd, base, quat, vel, rot, load, env } = e;
     const nJ = cfg.links.length - 1, nS = cfg.sensors.length, nM = cfg.muscles.length;
     const w = {
       engine: e, cfg, env, dt: cfg.dtTick, position: base,
@@ -2765,10 +3058,29 @@
     return genome;
   }
 
+  // A brain that was made for the usual trunk, in a body whose lists are longer: what it does not know gets weights
+  // of 0, so it moves as before and holds the new joints at rest.
+  function widen(cfg, brain) {
+    const H = brain.nHidden || cfg.nHidden, K = brain.motorPool || 1, half = brain.mirrored ? H / 2 : H;
+    if (cfg === bodies[cfg.key] || cfg.nIn === bodies[cfg.key].nIn) return brain;
+    const wIn = numbers(brain.w_in), old = [{}, { spine: 2 }, { eyes: true }].map(p => body(cfg.key, null, p)).find(c => wIn.length === c.nIn * half);
+    if (!old || cfg.nIn === old.nIn) return brain;
+    const wOut = numbers(brain.w_out), ways = c => (brain.mirrored ? c.motorNames.slice(0, c.nMidWays + c.nSideWays) : c.motorNames), M = ways(old).length * K;
+    const rows = cfg.inputNames.map(n => old.inputNames.indexOf(n)), columns = ways(cfg).flatMap(n => {
+      const way = ways(old).indexOf(n);
+      return Array.from({ length: K }, (_, k) => (way < 0 ? -1 : way * K + k));
+    });
+    const pick = (from, none) => Float32Array.from(columns, c => (c < 0 ? none : numbers(from)[c]));
+    return { ...brain, w_in: Float32Array.from({ length: rows.length * half }, (_, n) => (rows[Math.floor(n / half)] < 0 ? 0 : wIn[rows[Math.floor(n / half)] * half + n % half])),
+             w_out: Float32Array.from({ length: H * columns.length }, (_, n) => (columns[n % columns.length] < 0 ? 0 : wOut[Math.floor(n / columns.length) * M + columns[n % columns.length]])),
+             bias_m: pick(brain.bias_m, 0), th_m: pick(brain.th_m, 1) };
+  }
+
   // Give an engine a brain in the saved format. A mirrored brain stores its left half; any other one
   // stores all weights, row by row: w_in[sense][hidden], w_rec[hidden][hidden], w_out[hidden][motor].
   // Optional: nHidden, motorPool (motor neurons per direction, next to each other), params.
   function loadBrain(engine, cfg, brain) {
+    brain = widen(cfg, brain);
     const H = brain.nHidden || cfg.nHidden, K = brain.motorPool || 1;
     engine.tune(brain.params);
     if (brain.mirrored) {
@@ -2788,10 +3100,10 @@
     engine.calm();
   }
 
-  // The brain and, if it has them, its brains for getting up, for the flip and for the jump.
+  // The brain and, if it has them, its brains for getting up, for the flip, for the jump and for the front flip.
   function loadBrains(engine, cfg, brain) {
     engine.forget();
-    [brain.getup, brain.flip, brain.jump].forEach((other, n) => {
+    [brain.getup, brain.flip, brain.jump, brain.frontflip].forEach((other, n) => {
       if (!other) return;
       engine.use(n + 1);
       loadBrain(engine, cfg, other);
@@ -2805,10 +3117,10 @@
   // weights and the usual error, found by a hidden copy of the body that walks for some minutes of its own
   // time at all speeds and turns, a little in every step of the page. Returns a function that does n small
   // pieces of this and gives the result once it is there, or false if the brain cannot walk well enough.
-  // One for all bodies with the same born weights.
+  // One for all bodies with the same born weights and sizes.
   const rehearsals = [];
   function rehearse(cfg, brain) {
-    const known = rehearsals.find(r => ["body", "w_in", "w_rec", "w_out"].every(k => r.brain[k] === brain[k]));
+    const known = rehearsals.find(r => r.cfg === cfg && ["body", "w_in", "w_rec", "w_out"].every(k => r.brain[k] === brain[k]));
     if (known) return known.advance;
     const work = rehearsal(cfg, brain);
     let result;
@@ -2819,13 +3131,13 @@
       }
       return result;
     };
-    rehearsals.push({ brain, advance });
+    rehearsals.push({ cfg, brain, advance });
     if (rehearsals.length > 12) rehearsals.shift();
     return advance;
   }
   function* rehearsal(cfg, brain) {
     const { speed: [low, high] = [0, 0] } = brain.commandRange || {}, engine = makeEngine(cfg), rng = Random.seeded(1);
-    loadBrains(engine, cfg, { ...brain, getup: null, flip: null, jump: null, learned: undefined });
+    loadBrains(engine, cfg, { ...brain, getup: null, flip: null, jump: null, frontflip: null, learned: undefined });
     engine.setWorld(fullWorld());
     engine.reset(1);
     const { env, life, sense } = engine, NA = cfg.angles.length, D = engine.net.H + 1, PART = 250, PARTS = 72, CHECKS = 12;
@@ -3420,6 +3732,8 @@
     static cfg = bodies[DEFAULT_BODY];
     static world = world;
     static settings = SETTINGS;
+    static shapes = SHAPES; // the limb sizes that s.shape takes
+    static bodyOf = body; // (key, shape, params of its brain): all lengths, masses and strengths of a body as tables
     // The generated maps: the settings of each as [least, usual, most]; a map as an object and as a short text to share.
     static maps = MAPS;
     static mapOf = mapOf;
@@ -3434,8 +3748,9 @@
     }
 
     // brain: a key of the body's brains, a brain object, or null for a silent brain.
-    constructor(brain, { body: key, seed = 1, spikeCost = COMMON.spikeCost, pushes = true } = {}) {
+    constructor(brain, { body: key, seed = 1, spikeCost = COMMON.spikeCost, pushes = true, shape } = {}) {
       this.seed = seed;
+      this.sizes = shapeOf(shape);
       this.spikeCost = spikeCost;
       this.gravity = COMMON.gravity;
       this.floorTilt = 0;
@@ -3444,6 +3759,7 @@
       this.throttle = "normal";
       this.assist = 0;
       this.autoGetUp = true; // for brains that can get up by themselves
+      this.eyes = true; // for brains that see: false closes them
       this.learning = false; // let the brain adapt to its world while it lives, if it takes orders
       for (const { key: name, value } of SETTINGS) this[name] = value;
       this.command = { speed: COMMON.lessonSpeed, turn: 0, skill: "move" }; // for bodies that take orders
@@ -3452,8 +3768,15 @@
 
     // Swap the creature; without a brain it gets its evolved one, or else its trained one, or a silent one.
     setBody(key, brain = startsOf(key).final || startsOf(key).athlete || null) {
-      this.body = body(key);
+      this.body = null;
       this.bodyKey = key;
+      this.setBrain(brain);
+      this.reset();
+    }
+
+    // A new engine, and new lists for the page to read.
+    build(cfg) {
+      this.body = cfg;
       this.engine = makeEngine(this.body);
       this.parts = this.body.parts.map(({ role, side, shape, size }) =>
         ({ shape, size, role, side, pos: [0, 0, 0], quat: [0, 0, 0, 1] }));
@@ -3467,13 +3790,16 @@
       this.com = [0, 0, 0];
       this.floor = { tilt: 0, point: [0, 0, 0] }; // the plane through point; uphill towards +x
       this.state = {};
+      // what a body with eyes sees: of every ray where it starts, what it meets and how many metres that is higher than
+      // expected; empty without eyes or while they are closed
+      this.sight = [];
       this.learned = { changed: 0, gain: [1, 1], error: 0, seconds: 0, active: false, memories: [], current: 0, checking: false, event: null, canRemember: false };
-      this.setBrain(brain);
-      this.reset();
     }
 
     setBrain(brain) {
-      const { body: cfg } = this, named = typeof brain === "string", found = named ? brainsOf(cfg.key)[brain] : brain;
+      const key = this.bodyKey, named = typeof brain === "string", found = named ? brainsOf(key)[brain] : brain, fresh = !this.body;
+      const cfg = body(key, this.sizes, found?.params), other = cfg !== this.body;
+      if (other) this.build(cfg); // for the other kind of trunk the body starts again
       if (named && !found) throw new Error(`unknown brain for ${cfg.key}: ${brain}`);
       if (found?.body && found.body !== cfg.key) throw new Error(`this brain belongs to the body ${found.body}`);
       if (found) loadBrains(this.engine, cfg, found);
@@ -3485,17 +3811,33 @@
       this.silent = !found;
       this.assist = found?.assist || 0;
       this.canGetUp = !!found?.getup;
-      this.canFlip = !!found?.flip;
+      this.canFlip = !!(found?.flip || found?.frontflip);
+      this.canFrontFlip = !!found?.frontflip;
       this.canJump = !!found?.jump;
       this.jumpTicks = 0;
-      this.skills = [...(found?.skills || [])].filter(s => !["getup", "flip", "jump"].includes(s));
+      this.skills = [...(found?.skills || [])].filter(s => !["getup", "flip", "frontflip", "jump"].includes(s));
       if (this.canGetUp) this.skills.push("getup");
       if (this.canFlip) this.skills.push("flip");
+      if (this.canFrontFlip) this.skills.push("frontflip");
       if (this.canJump) this.skills.push("jump");
       this.commandRange = found?.commandRange || { speed: [0, 0], turn: [0, 0] };
       const nHidden = found?.nHidden || cfg.nHidden, motorPool = found?.motorPool || (found ? 1 : cfg.motorPool);
       this.cfg = { ...cfg, nHidden, motorPool, nMotor: cfg.motorNames.length * motorPool,
                    motorNames: cfg.motorNames.flatMap(n => Array(motorPool).fill(n)) };
+      if (other && !fresh) this.reset();
+    }
+
+    // Limb sizes, factors around 1: { height, legs, arms, trunk, width }; what is missing is 1, and null is all 1.
+    // The body starts again with the same brain and what it has learned. Its parts, joints and engine are new ones.
+    get shape() { return { ...this.sizes }; }
+    set shape(shape) {
+      const next = shapeOf(shape), { brainKey, assist } = this;
+      if (SHAPES.every(({ key }) => next[key] === this.sizes[key])) return;
+      const brain = this.learnedBrain();
+      this.sizes = next;
+      this.setBody(this.bodyKey, brain);
+      this.brainKey = brainKey;
+      this.assist = assist;
     }
 
     // The generated map: null on flat ground, else { map, seed, ...settings }. Set it to a name, such an object or
@@ -3609,9 +3951,9 @@
     }
     // The same body in the same world and life, but with the weights it was born with and never learning.
     twin() {
-      const { learned, ...born } = this.brain || {}, twin = new BodySim(this.brain && born, { body: this.bodyKey, seed: this.seed, spikeCost: this.spikeCost, pushes: this.pushes });
+      const { learned, ...born } = this.brain || {}, twin = new BodySim(this.brain && born, { body: this.bodyKey, seed: this.seed, spikeCost: this.spikeCost, pushes: this.pushes, shape: this.sizes });
       for (const { key } of SETTINGS) twin[key] = this[key];
-      for (const key of ["gravity", "floorTilt", "throttle", "assist", "autoGetUp"]) twin[key] = this[key];
+      for (const key of ["gravity", "floorTilt", "throttle", "assist", "autoGetUp", "eyes"]) twin[key] = this[key];
       twin.land = this.land;
       twin.ground = this.ground;
       Object.assign(twin.command, this.command);
@@ -3619,11 +3961,18 @@
       return twin;
     }
 
-    // Stop, flip and walk on as ordered. Says whether it will: not while down, held or already at it.
+    // Stop, flip and walk on as ordered; in a run of about 2.4 m/s or more, with a brain for it, flip forwards and run on.
+    // Says whether it will: not while down, held or already at it.
     flip() {
       const { life, env } = this.engine;
       if (!this.canFlip || life.fell || this.held || env.startFlip || env.jumpHold || this.flipping() || this.jumping()) return false;
+      if (!this.brain.flip && !this.frontflipNow()) return false;
       return env.startFlip = true;
+    }
+    // Whether s.flip() would be a front flip now.
+    frontflipNow() {
+      const { vel, env } = this.engine;
+      return this.canFrontFlip && env.speed > 0 && Math.hypot(vel[3], vel[5]) >= (this.brain.frontflip.params?.slowest ?? 2.2);
     }
     // Gather for a jump while true, and jump when it becomes false: the longer, the higher. Says whether it will.
     jumpHold(on) {
@@ -3676,6 +4025,7 @@
       this.applyWorld();
       env.autoGetUp = this.autoGetUp;
       env.learning = !!this.learning;
+      env.eyes = !!this.eyes;
       if (env.learning && this.canLearn && e.habit.normal === null) {
         this.rehearse ||= rehearse(cfg, this.brain);
         e.habit.normal = this.rehearse(40) ?? null;
@@ -3775,6 +4125,13 @@
         for (let i = 0; i < links.length; i++) sum += e.mass[i] * e.mid[3 * i + r];
         this.com[r] = base[r] + sum / (e.totalMass + e.cargo());
       }
+      const rays = this.body.eyes && this.eyes && !env.numb ? this.body.eyes.rays : [];
+      this.sight.length = rays.length;
+      rays.forEach(({ row, column }, n) => {
+        const ray = this.sight[n] ||= { from: [0, 0, 0], to: [0, 0, 0], value: 0, row, column };
+        for (let r = 0; r < 3; r++) { ray.from[r] = e.sight.from[r]; ray.to[r] = e.sight.to[3 * n + r]; }
+        ray.value = e.sight.value[n];
+      });
       this.floor.tilt = env.tilt;
       this.floor.point[0] = base[0];
       this.floor.point[1] = this.ground ? e.heightAt(base[0], base[2]) : (env.level - base[0] * env.nx) / env.ny;
@@ -3803,7 +4160,7 @@
                                   getUps: life.getUps, longest: life.longest,
                                   distance: life.distance, spikes: life.spikes, tilt: life.tilt,
                                   kicksSurvived: life.kicks, recovering: this.recovering(), skill: life.rising ? "getup" : this.flipping() && life.flip !== "slowing" ? "flip" : e.inJump() ? "jump" : "move",
-                                  flip: life.flip, flips: life.flips, flipsLanded: life.flipsLanded,
+                                  flip: life.flip, flipKind: life.flipWay < 0 ? "front" : "back", flips: life.flips, flipsLanded: life.flipsLanded,
                                   // charge: how long it was held, 0..1; jumpHeight: metres of the lowest foot above the ground, of the last jump and the best landed one
                                   jump: life.jump, charge: this.jumping() ? life.held : 0, jumpHeight: life.high, jumpBest: life.highest, jumps: life.jumps, jumpsLanded: life.jumpsLanded });
       this.state.climbed = this.ground ? this.floor.point[1] : 0; // metres above the start
