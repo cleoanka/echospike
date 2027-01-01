@@ -8,7 +8,7 @@
 <meta name="description" content="Watch evolved spiking neural networks look for food by sonar or walk on jointed legs, steer them yourself, change their world, and train your own.">
 <title>echospike live</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1117'/%3E%3Ccircle cx='10' cy='16' r='4' fill='%23f4f1ff'/%3E%3Cpath d='M17 9a10 10 0 0 1 0 14M22 5a16 16 0 0 1 0 22' fill='none' stroke='%2338c6ff' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=15">
+<link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
 
@@ -214,12 +214,19 @@
     <div id="b-watch" class="watch" role="tabpanel" aria-labelledby="b-tab-watch"></div>
     <section id="b-look-panel" class="look-panel" role="tabpanel" aria-labelledby="b-tab-look"></section>
     <section id="b-world" class="world-panel" role="tabpanel" aria-labelledby="b-tab-world">
-      <div class="world-top">
-        <p class="hint">Changes reach the stage at once. Training has its own settings.</p>
-        <button type="button" class="btn" id="b-reset">Reset all</button>
+      <div class="control map" id="b-map-box" hidden>
+        <h2 id="b-map-label">Map</h2>
+        <div class="field">
+          <div class="seg" role="group" aria-labelledby="b-map-label" id="b-maps"></div>
+          <button type="button" class="btn" id="b-new-map">New map</button>
+          <input type="text" id="b-map-code" aria-label="Map code" spellcheck="false" autocomplete="off">
+        </div>
+        <p class="hint" id="b-map-hint" role="status"></p>
       </div>
-      <div class="sliders" id="b-world-sliders"></div>
+      <div class="sliders" id="b-map-mountain" hidden></div>
+      <div class="sliders" id="b-map-wild" hidden></div>
       <div class="sliders">
+        <div id="b-world-sliders"></div>
         <div class="control">
           <h2 id="b-pushes-label">Random pushes</h2>
           <div class="seg" role="group" aria-labelledby="b-pushes-label" id="b-pushes">
@@ -235,6 +242,11 @@
             <button type="button" data-value="numb">Numb</button>
           </div>
           <p class="hint" id="b-sense-hint"></p>
+        </div>
+        <div class="control">
+          <h2>All of this</h2>
+          <button type="button" class="btn" id="b-reset">Back to normal</button>
+          <p class="hint">Training has its own world.</p>
         </div>
   </div>
     </section>
@@ -258,11 +270,11 @@
       </div>
       <p class="hint" id="b-origin-hint"></p>
       <div class="control train-in" id="b-train-in-box">
-        <h2><span id="b-train-in-label">Train in</span> <span class="hint" id="b-train-in-hint"></span></h2>
-        <div class="field">
-          <div class="seg" role="group" aria-labelledby="b-train-in-label" id="b-train-in"></div>
+        <div class="top">
+          <h2><span id="b-train-in-label">Train in</span> <span class="hint" id="b-train-in-hint"></span></h2>
           <button type="button" class="btn" id="b-mix" aria-pressed="false">Mix</button>
         </div>
+        <div class="seg" role="group" aria-labelledby="b-train-in-label" id="b-train-in"></div>
       </div>
       <figure class="chart food">
         <figcaption class="row"><span>Metres walked</span><small>in tests it never trained on</small><small class="best" id="b-dist-best"></small><b id="b-dist-now"></b></figcaption>
@@ -440,6 +452,10 @@
 
   <div class="setup" id="p-setup">
     <div class="seg" role="group" aria-label="Creature" id="p-creatures"></div>
+    <div class="dress" id="p-map-box" hidden>
+      <div class="seg" role="group" aria-label="Map" id="p-maps"></div>
+      <button type="button" class="btn" id="p-new-map">New map</button>
+    </div>
     <div class="dress" id="p-look" role="group" aria-label="Look of the human" hidden></div>
   </div>
 
@@ -447,6 +463,7 @@
     <p id="p-doing"></p>
     <p class="metres"><span id="p-speed">0.0</span> <small>m/s</small></p>
     <p class="hint">You ask for <b id="p-asked">0.0</b> m/s</p>
+    <p class="hint" id="p-climbed"></p>
     <p class="hint" id="p-falls"></p>
     <p class="hint" id="p-flips"></p>
   </div>
@@ -518,6 +535,7 @@
           <div data-falls hidden><dt>Falls</dt><dd data-out="falls"></dd></div>
           <div data-falls hidden><dt>Got up</dt><dd data-out="getUps"></dd></div>
           <div data-flips hidden><dt>Flips landed</dt><dd data-out="flips"></dd></div>
+          <div data-climb hidden><dt>Climbed</dt><dd data-out="climbed"></dd></div>
         </dl>
         <div class="spend">
           <div class="row"><span>Power use</span><b data-out="total"></b></div>
@@ -545,20 +563,20 @@ if (location.protocol.startsWith("http")) fetch(location.pathname, { cache: "no-
   if (newest && mine && newest !== mine && !location.search.includes(`v=${newest}`)) location.replace(`${location.pathname}?v=${newest}${location.hash}`);
 }).catch(() => { /* offline: this copy works */ });
 </script>
-<script src="brains.js?v=15"></script>
-<script src="sim.js?v=15"></script>
-<script src="train.js?v=15"></script>
-<script src="ui.js?v=15"></script>
-<script src="body-brains.js?v=15"></script>
-<script src="body.js?v=15"></script>
-<script src="looks.js?v=15"></script>
-<script src="view3d.js?v=15"></script>
-<script src="ui-look.js?v=15"></script>
-<script src="human-brain.js?v=15"></script>
-<script src="dog-brain.js?v=15"></script>
-<script src="raptor-brain.js?v=15"></script>
-<script src="ui-body.js?v=15"></script>
-<script src="play-scene.js?v=15"></script>
-<script src="ui-play.js?v=15"></script>
+<script src="brains.js?v=16"></script>
+<script src="sim.js?v=16"></script>
+<script src="train.js?v=16"></script>
+<script src="ui.js?v=16"></script>
+<script src="body-brains.js?v=16"></script>
+<script src="body.js?v=16"></script>
+<script src="looks.js?v=16"></script>
+<script src="view3d.js?v=16"></script>
+<script src="ui-look.js?v=16"></script>
+<script src="human-brain.js?v=16"></script>
+<script src="dog-brain.js?v=16"></script>
+<script src="raptor-brain.js?v=16"></script>
+<script src="ui-body.js?v=16"></script>
+<script src="play-scene.js?v=16"></script>
+<script src="ui-play.js?v=16"></script>
 </body>
 </html>

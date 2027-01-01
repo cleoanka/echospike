@@ -7,6 +7,7 @@ const FOV = 0.56, TAN = Math.tan(FOV / 2), SHADOW = 1536;
 const TRAIL_N = 150, TRAIL_LIFE = 3.6, ARROW_LIFE = 1.1, RIPPLE_LIFE = 0.85, PRINT_LIFE = 7, MAX_PRINTS = 90, RAIL_N = 13;
 const HOME = 0.52, CHASE = -1.2;                   // camera angle beside the path, and behind the body's right shoulder
 const HERD = 7, TER_N = 128, CELL = 0.1;          // other bodies on the floor; heights of rough ground around the body
+const LAND_N = 128, LAND = [0.1, 0.25, 0.625, 1.5625, 3.90625, 9.765625], HOLE = 23;  // maps: rings of ground around the body, each 2.5 times coarser; cells from the middle that the finer ring is sure to cover
 const REF = 1.4;                                   // body height the constants below were tuned for
 const GLYPH_W = 64, GLYPH_H = 88, GLYPHS = '0123456789mkg.';
 
@@ -333,6 +334,70 @@ void main() {
   float mirror = (.10 + .5 * pow(1. - max(dot(v, uN.xyz), 0.), 4.)) * (1. - fog) * step(uGround.x, .5);
   o = vec4(encode(c), 1.) * (1. - mirror);
 }`;
+// A generated map: rings of heights around the body. Towards its rim each ring takes on the very triangles of the next, so no edge shows.
+const LAND_VS = HEAD + `
+uniform highp sampler2D uHeight; uniform ivec2 uAt[${LAND.length}];
+out vec3 vP, vNorm; out float vBend;
+const float C[${LAND.length}] = float[](${LAND.map(x => x.toFixed(6)).join()});
+float tall(int l, ivec2 g) { return texelFetch(uHeight, (g & ${LAND_N - 1}) + ivec2(0, l * ${LAND_N}), 0).r; }
+vec3 slope(int l, ivec2 g) { // over nine heights, or a steep edge across the grid would look like teeth
+  float a = tall(l, g + ivec2(-1, -1)), b = tall(l, g + ivec2(1, -1)), c = tall(l, g + ivec2(-1, 1)), d = tall(l, g + ivec2(1, 1));
+  return vec3(a + c - b - d + 2. * (tall(l, g - ivec2(1, 0)) - tall(l, g + ivec2(1, 0))), 8. * C[l], a + b - c - d + 2. * (tall(l, g - ivec2(0, 1)) - tall(l, g + ivec2(0, 1)))) / (8. * C[l]);
+}
+void main() {
+  int l = gl_InstanceID; ivec2 a = ivec2(gl_VertexID % ${LAND_N - 2}, gl_VertexID / ${LAND_N - 2}) + 1, g = uAt[l] + a;
+  vec2 w = vec2(g) * C[l], from = abs(vec2(a) - ${((LAND_N - 1) / 2).toFixed(1)}) / ${((LAND_N - 3) / 2).toFixed(1)};
+  float h = tall(l, g), t = smoothstep(.62, .9, max(from.x, from.y)); vec3 n = slope(l, g);
+  vBend = (tall(l, g - ivec2(1, 0)) + tall(l, g + ivec2(1, 0)) + tall(l, g - ivec2(0, 1)) + tall(l, g + ivec2(0, 1)) - 4. * h) / C[l];
+  if (l < ${LAND.length - 1} && t > 0.) {
+    vec2 q = w / C[l + 1]; ivec2 k = ivec2(floor(q)), i = k + ivec2(1, 0), j = k + ivec2(0, 1); q -= vec2(k);
+    if (q.x + q.y > 1.) { k += 1; q = 1. - q.yx; }   // the other half of the square
+    h = mix(h, tall(l + 1, k) * (1. - q.x - q.y) + tall(l + 1, i) * q.x + tall(l + 1, j) * q.y, t);
+    n = mix(n, slope(l + 1, k) * (1. - q.x - q.y) + slope(l + 1, i) * q.x + slope(l + 1, j) * q.y, t);
+  }
+  vP = vec3(w.x, h, w.y); vNorm = n; vBend *= 1. - t;
+  gl_Position = uVP * vec4(vP, 1.);
+}`;
+// uLand: 1 on a map, mean slope along x, one over the usual height of its hills, 1 for the mountain
+const GLOW = `
+uniform vec4 uLand;
+vec3 dusk(float y) { return vec3(.0040, .0058, .0118) + vec3(.0200, .0255, .0430) * exp(-max(y, 0.) * 4.5) * exp(min(y, 0.) * 5.); } // the light behind the hills
+`;
+const LAND_FS = HEAD + LIGHT + GLOW + `
+in vec3 vP, vNorm; in float vBend;
+// a height line as wide on the screen on every slope; fades out where the lines come too close
+float contour(float step, float wide) {
+  float x = vP.y / step, px = max(fwidth(x), 1e-6);
+  return (1. - smoothstep(wide * .5 - .5, wide * .5 + .8, abs(fract(x + .5) - .5) / px)) * (1. - smoothstep(.10, .30, px));
+}
+float line(float x) { float w = max(fwidth(x), 1e-5); return (1. - smoothstep(0., 1.3 * w, abs(fract(x + .5) - .5))) * (1. - smoothstep(.1, .3, w)); }
+void main() {
+  float S = uEye.w; vec3 toEye = uEye.xyz - vP, n = normalize(vNorm), foot = uFocus.xyz - uN.xyz * (dot(uFocus.xyz, uN.xyz) - uN.w);
+  float far = length(toEye), d = length(vP - foot) / S, sh = 1., ao = 1.;
+  if (d < uMisc.y) {
+    if (d < uFocus.w) ao = mix(occlusion(vP, n), 1., smoothstep(uFocus.w * .75, uFocus.w, d));
+    float near = 1e3;
+    for (int i = 0; i < int(uCount.z); i++) near = min(near, distance(vP, uC[i].xyz) / S);
+    sh = mix(shadow(vP + n * .012 * S, mix(.0035, .02, clamp(min(near, d) * 1.1, 0., 1.)), 18), 1., smoothstep(uMisc.y * .8, uMisc.y, d));
+  }
+  // what the ground is made of: blue in the low places, paler on the heights, warm bare rock where it is steep
+  float steep = smoothstep(.06, .30, 1. - n.y), high = clamp((vP.y - uLand.y * vP.x) * uLand.z * .5 + .5, 0., 1.);
+  vec3 ground = mix(mix(vec3(.50, .78, 1.10), vec3(1.14, 1.12, 1.16), high), vec3(1.10, .94, 1.04), steep);
+  // a low sun from the side of the lamp, so that every slope is either lit or in the shade
+  float sun = max(dot(n, vec3(-.600, .410, .687)), 0.), hollow = clamp(1. - vBend * .5, .45, 1.5), flatness = 1. - smoothstep(.0004, .004, 1. - n.y);
+  vec3 c = ground * hollow * (vec3(.0026, .0040, .0084) * (.55 + .45 * n.y) + vec3(.0810, .0850, .1010) * sun * sqrt(sun) * mix(.25, 1., sh));
+  c += uKey.rgb * uBody.w * ground * vec3(.0036, .0046, .0072) * max(dot(n, uSun.xyz), 0.) * exp(-d * d * uMisc.z) * sh;
+  c += uBody.rgb * .007 * exp(-d * d * 1.6) * uKey.w;
+  c *= mix(.32, 1., ao);
+  // height lines: quiet ones every 25 cm, a brighter one each metre, next to none at the feet
+  float away = smoothstep(.9, 3.2, d) * (1. - flatness) * mix(.55, 1., min(sun * 2., 1.));
+  c += vec3(.016, .021, .031) * (contour(.25, .6) * .30 * exp(-far * .05) + contour(1., 1.1) * 1.6 * exp(-far * .014)) * away;
+  c += vec3(.007, .010, .017) * (line(vP.x) + line(vP.z)) * exp(-d * .5) * (.35 + .65 * sh);
+  for (int i = 0; i < int(uCount.z); i++) { vec3 q = uC[i].xyz - vP; c += SKYBLUE * uC[i].w * exp(-dot(q, q) / (S * S) * 55.) * .045 * uKey.w; }
+  vec2 aim = -toEye.xz / max(length(toEye.xz), 1e-4);
+  c = mix(c, dusk(uLand.w > .5 ? .03 : -toEye.y / far), 1. - exp(-pow(far / 95., 1.25)));
+  o = vec4(encode(c), 1.);
+}`;
 const SKY_VS = HEAD + `
 uniform vec2 uTan; out vec3 vD;
 void main() {
@@ -340,16 +405,37 @@ void main() {
   vD = cross(uUp.xyz, uRight.xyz) + uRight.xyz * q.x * uTan.x + uUp.xyz * q.y * uTan.y;
   gl_Position = vec4(q, 0., 1.);
 }`;
-const SKY_FS = HEAD + LIGHT + `in vec3 vD; void main() { o = vec4(encode(sky(normalize(vD))), 1.); }`;
+const SKY_FS = HEAD + LIGHT + GLOW + `in vec3 vD;
+float dice(vec2 p) { vec3 q = fract(p.xyx * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float noise(vec2 p) { vec2 i = floor(p), f = p - i; f = f * f * (3. - 2. * f); return mix(mix(dice(i), dice(i + vec2(1, 0)), f.x), mix(dice(i + vec2(0, 1)), dice(i + 1.), f.x), f.y); }
+float crest(vec2 p) { float h = 0., a = .5; for (int i = 0; i < 5; i++) { h += a * (1. - abs(2. * noise(p) - 1.)); p = mat2(1.6, 1.2, -1.2, 1.6) * p + 7.3; a *= .5; } return h; }
+// Two far ranges stand on the mean slope of the map, the highest where it goes up. Never reached, only drawn.
+vec3 ranges(vec3 d, vec3 c) {
+  float flatly = max(length(d.xz), 1e-4), e = d.y / flatly, px = fwidth(e) * 1.2, way = uLand.y < 0. ? -1. : 1., up = .5 + .5 * d.x / flatly * way, base = uLand.y * d.x / flatly;
+  if (e > base + .24 || e < base - .1) return c;
+  float az = atan(d.z, d.x * way); // its seam lies downhill, where the land stays open
+  for (int i = 0; i < 2; i++) {
+    float k = float(i), size = mix(.155, .085, k) * smoothstep(.02, .45, up), top = base + size * (crest(vec2(az * mix(2.3, 3.7, k) + 20. * k, 4.5)) * 2. - .8), on = smoothstep(-px, px, top - e);
+    if (on <= 0. || size <= 0.) continue;
+    float below = (top - e) / size; vec2 p = vec2(az * mix(5., 7., k) + below * .35, below * .8 + 30. * k);
+    float lit = smoothstep(-.09, .11, crest(p) - crest(p + vec2(-.06, -.035))), snow = smoothstep(.62, .2, below + .35 * crest(p * 1.7));
+    vec3 rock = mix(vec3(.0050, .0068, .0125), vec3(.0210, .0235, .0340), lit) * (1. + .9 * snow * lit);
+    c = mix(c, mix(rock, dusk(.02), clamp(mix(.38, .14, k) + below * .55, 0., 1.)), on);
+  }
+  return c;
+}
+void main() { vec3 d = normalize(vD); o = vec4(encode(uLand.x < .5 ? sky(d) : uLand.w > .5 ? ranges(d, dusk(d.y / max(length(d.xz), .01) - max(uLand.y * d.x, 0.))) : dusk(d.y)), 1.); }`;
 const SPRITE_VS = HEAD + `
 layout(location=0) in vec4 iPos; layout(location=1) in vec4 iCol; layout(location=2) in vec4 iKind; // kind, ring radius, heading, width / length
+layout(location=3) in vec2 iLean; // slope of the ground along x and z
 out vec2 vQ; flat out vec4 vC; flat out vec2 vK;
 void main() {
   vQ = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.; vC = iCol; vK = iKind.xy;
-  vec3 p = iPos.xyz, f = uF.xyz, s = cross(f, uN.xyz);
+  vec3 p = iPos.xyz, f = uF.xyz, up = uN.xyz, s = cross(f, up);
+  if (iLean != vec2(0.)) { up = normalize(up - vec3(iLean.x, 0., iLean.y)); s = normalize(cross(f, up)); f = cross(up, s); }
   if (iKind.x < .5) p += (uRight.xyz * vQ.x + uUp.xyz * vQ.y) * iPos.w + normalize(uEye.xyz - p) * .12 * uEye.w;
-  else if (iKind.x > 2.5) p += (vQ.x * (f * cos(iKind.z) + s * sin(iKind.z)) + vQ.y * iKind.w * (s * cos(iKind.z) - f * sin(iKind.z))) * iPos.w + uN.xyz * .002;
-  else p += (f * vQ.x + s * vQ.y) * iPos.w + uN.xyz * .003;
+  else if (iKind.x > 2.5) p += (vQ.x * (f * cos(iKind.z) + s * sin(iKind.z)) + vQ.y * iKind.w * (s * cos(iKind.z) - f * sin(iKind.z))) * iPos.w + up * .002;
+  else p += (f * vQ.x + s * vQ.y) * iPos.w + up * .003;
   if (iKind.x > .5) p += normalize(uEye.xyz - p) * uMisc.w;
   gl_Position = uVP * vec4(p, 1.);
 }`;
@@ -662,11 +748,12 @@ class Figure {
     const { tilt, point } = this.floor, F = [Math.cos(tilt), Math.sin(tilt), 0], N = [-Math.sin(tilt), Math.cos(tilt), 0];
     this.slide = this.body ? this.slide + dot(point, this.F) - dot(point, F) : dot(point, [1, 0, 0]) - dot(point, F);
     this.F = F; this.N = N; this.level = dot(point, N);
+    if (sim.map) this.level = this.under = this.body && Math.abs(this.under - this.level) < 3 ? mix(this.under, this.level, ease(dt, 5)) : this.level;
     if (place) {                                   // a guest: its own path, on the floor of the main body
-      const by = [0, (place.level - this.level) / N[1], place.side];
+      const by = [0, sim.map ? 0 : (place.level - this.level) / N[1], place.side];
       for (const p of [...this.limbs, ...this.joints, ...(this.pack ? [this.pack] : [])]) p.pos = add(p.pos, by);
       this.moved = by;
-      this.com = add(this.com, by); this.level = place.level;
+      this.com = add(this.com, by); if (!sim.map) this.level = place.level;
     }
     if (!this.body) {                              // first frame of a run
       let b = studies.get(this.kind);
@@ -821,7 +908,7 @@ class Figure {
 /* ---------- renderer ---------- */
 class BodyView extends Figure {
   static get features() { return { ...BodyView.can, looks: window.BodyLooks ? { bodies: ['robot', ...BodyLooks.bodies], outfits: BodyLooks.outfits, hairs: BodyLooks.hairs, colors: BodyLooks.colors, defaults: BodyLooks.defaults } : null }; }
-  static can = { herd: HERD, flag: true, terrain: true, follow: true, cargo: true, obstacles: true };
+  static can = { herd: HERD, flag: true, terrain: true, follow: true, cargo: true, obstacles: true, maps: true };
 
   constructor(canvas, opts = {}) {
     super();
@@ -865,14 +952,14 @@ class BodyView extends Figure {
         gl.deleteShader(a); gl.deleteShader(b);
         gl.uniformBlockBinding(p, gl.getUniformBlockIndex(p, 'Frame'), 0);
         const u = {};
-        for (const n of ['uPass', 'uShadow', 'uTan', 'uCol', 'uTip', 'uDir', 'uGlyph', 'uRail', 'uHeight', 'uGround', 'uPal', 'uCut']) u[n] = gl.getUniformLocation(p, n);
+        for (const n of ['uPass', 'uShadow', 'uTan', 'uCol', 'uTip', 'uDir', 'uGlyph', 'uRail', 'uHeight', 'uGround', 'uPal', 'uCut', 'uAt', 'uLand']) u[n] = gl.getUniformLocation(p, n);
         gl.useProgram(p); if (u.uShadow) gl.uniform1i(u.uShadow, 0); if (u.uGlyph) gl.uniform1i(u.uGlyph, 1); if (u.uHeight) gl.uniform1i(u.uHeight, 2);
         return { p, u };
       };
       this.pBody = program(BODY_VS, BODY_FS); this.pFloor = program(FLOOR_VS, FLOOR_FS); this.pSky = program(SKY_VS, SKY_FS);
       this.pSprite = program(SPRITE_VS, SPRITE_FS); this.pTrail = program(TRAIL_VS, TRAIL_FS); this.pArrow = program(ARROW_VS, ARROW_FS);
 
-      this.buffers = []; this.vaos = []; this.meshes = new Map(); this.pLook = null;
+      this.pLand = null; this.buffers = []; this.vaos = []; this.meshes = new Map(); this.pLook = null;
       const buffer = (target, data, usage) => { const b = gl.createBuffer(); this.buffers.push(b); gl.bindBuffer(target, b); gl.bufferData(target, data, usage); return b; };
       const attribs = (stride, list, div) => list.forEach(([loc, n, off]) => {
         gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, stride * 4, off * 4); if (div) gl.vertexAttribDivisor(loc, 1);
@@ -894,8 +981,8 @@ class BodyView extends Figure {
         if (bIdx) gl.bindBuffer(EB, bIdx); else bIdx = buffer(EB, small.idx, ST);
         gl.bindBuffer(AB, this.bInst); slot(i);
       }
-      this.vSprite = vao(); this.sprites = new Float32Array(12 * MAX_SPRITES);
-      this.bSprite = buffer(AB, this.sprites.byteLength, DY); attribs(12, [[0, 4, 0], [1, 4, 4], [2, 4, 8]], 1);
+      this.vSprite = vao(); this.sprites = new Float32Array(14 * MAX_SPRITES);
+      this.bSprite = buffer(AB, this.sprites.byteLength, DY); attribs(14, [[0, 4, 0], [1, 4, 4], [2, 4, 8], [3, 2, 12]], 1);
       this.vTrail = vao(); this.strip = new Float32Array(5 * 2 * (TRAIL_N + 1 + 4 * RAIL_N));
       this.bTrail = buffer(AB, this.strip.byteLength, DY); attribs(5, [[0, 4, 0], [1, 1, 4]]);
       this.vArrow = vao(); buffer(AB, arrow.v, ST); attribs(4, [[0, 4, 0]]); buffer(EB, arrow.idx, ST); this.nArrow = arrow.idx.length;
@@ -1015,6 +1102,12 @@ class BodyView extends Figure {
 
   // Rough ground: heights above the flat floor, kept in a texture that wraps around as the body walks. Every lane shows the ground its own body feels.
   survey(sim, guests) {
+    this.land = sim.map && sim.heightAt ? sim.map : null;
+    if (this.land) {
+      const { map, steepness, size, slope, height } = sim.map, mountain = map === 'mountain', climb = Math.tan((mountain ? steepness : slope) * Math.PI / 180);
+      this.lay = [1, climb, 1 / (mountain ? 0.3 * (0.15 + Math.abs(climb)) * size : 0.7 * height), mountain ? 1 : 0];
+      this.rough = true; this.cells = null; this.chart(sim, guests); return;
+    }
     const rough = s => s.heightAt && s.terrain > 0;
     this.rough = !!rough(sim);
     if (!this.rough) { this.cells = null; return; }
@@ -1046,6 +1139,41 @@ class BodyView extends Figure {
   }
 
   // The point of the ground straight above or below a point.
+  // The heights of a generated map, ring by ring; only new rows are computed as the body moves on.
+  chart(sim, guests) {
+    const lanes = [{ sim, side: 0 }, ...guests.filter(h => h.sim.map).map(h => ({ sim: h.sim, side: h.side || 0 }))].sort((a, b) => a.side - b.side), gl = this.gl;
+    const key = JSON.stringify(sim.map) + sim.floorTilt + '/' + sim.terrain + '/' + lanes.map(l => l.side).join();
+    const height = this.height = (x, z) => {       // every lane has the map under its own path; halfway to the next one they blend
+      let i = 0; while (i < lanes.length - 2 && z > lanes[i + 1].side) i++;
+      const a = lanes[i], b = lanes[i + 1], own = l => l.sim.heightAt(x, z - l.side);
+      if (!b || z <= a.side) return own(a);
+      const t = smooth(0.3, 0.7, (z - a.side) / (b.side - a.side)); return t <= 0 ? own(a) : t >= 1 ? own(b) : mix(own(a), own(b), t);
+    };
+    this.flat = () => 0; this.bump = height;
+    if (!this.pLand) {
+      this.pLand = this.program(LAND_VS, LAND_FS); this.tLand = gl.createTexture(); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tLand);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32F, LAND_N, LAND_N * LAND.length); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.activeTexture(gl.TEXTURE0);
+      const n = LAND_N - 2, idx = new Uint16Array(6 * (n - 1) * (n - 1)); let k = 0;
+      const m = (n - 2) / 2, hole = a => Math.abs(a - m) < HOLE - 0.5;
+      for (const inner of [true, false]) { for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) if ((hole(i) && hole(j)) === inner) { const a = j * n + i; idx.set([a, a + n, a + 1, a + 1, a + n, a + n + 1], k); k += 6; } if (inner) this.nHole = k; }
+      this.vLand = gl.createVertexArray(); this.vaos.push(this.vLand); gl.bindVertexArray(this.vLand); const b = gl.createBuffer(); this.buffers.push(b); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW); gl.bindVertexArray(null);
+      this.nLand = idx.length; this.rings = null;
+    }
+    if (!this.rings || this.rings.key !== key) this.rings = { key, at: LAND.map(() => null), v: LAND.map(() => new Float32Array(LAND_N * LAND_N)), stale: new Set() };
+    const R = this.rings, wrap = i => ((i % LAND_N) + LAND_N) % LAND_N;
+    LAND.forEach((c, l) => {
+      const at = [Math.round(this.com[0] / c) - LAND_N / 2, Math.round(this.com[2] / c) - LAND_N / 2], old = R.at[l], v = R.v[l];
+      if (old && old[0] === at[0] && old[1] === at[1]) return;
+      for (let k = at[1]; k < at[1] + LAND_N; k++) for (let i = at[0]; i < at[0] + LAND_N; i++) {
+        if (old && i >= old[0] && i < old[0] + LAND_N && k >= old[1] && k < old[1] + LAND_N) { i = Math.min(old[0] + LAND_N, at[0] + LAND_N) - 1; continue; }
+        v[wrap(k) * LAND_N + wrap(i)] = height(i * c, k * c);
+      }
+      R.at[l] = at; R.stale.add(l);
+    });
+  }
+
+  slopeAt(p) { const e = 0.07; return [(this.height(p[0] + e, p[2]) - this.height(p[0] - e, p[2])) / (2 * e), (this.height(p[0], p[2] + e) - this.height(p[0], p[2] - e)) / (2 * e)]; }
+
   onGround(p) { const N = this.N; return this.rough ? [p[0], this.flat(p[0]) + this.bump(p[0], p[2]), p[2]] : add(p, N, this.level - dot(p, N)); }
 
   // Obstacles near the main body, those of the herd's lanes included: { shape, pos, quat, index in sim.obstacles or -1, warmth after a touch }.
@@ -1214,7 +1342,9 @@ class BodyView extends Figure {
     const o = this.reducedMotion ? 1 : ease(dt, 13);
     this.yaw = mix(this.yaw, this.yawTo, o); this.pitch = mix(this.pitch, this.pitchTo, o); this.zoomNow = mix(this.zoomNow, this.zoomTo, o);
     const aspect = this.canvas.width / this.canvas.height;
-    const yaw = this.yaw + blend * (CHASE - HOME) - heading, pitch = Math.min(this.pitch + 0.09 * blend, 1.45);   // what the user turned stays on top
+    // on the mountain the camera stands lower, farther away and more behind the body, and looks along the slope, so that the way up is in the picture
+    const hill = this.land && this.lay[3] ? 1 : 0, yaw = this.yaw + blend * (CHASE - HOME) - heading - 0.95 * hill * (1 - blend);   // what the user turned stays on top
+    const rise = hill * Math.atan(Math.max(this.lay ? -Math.sin(yaw) * this.lay[1] : 0, 0)), pitch = Math.min(this.pitch + 0.09 * blend - hill * 0.11 - rise, 1.45);
     const cp = Math.cos(pitch), dir = [Math.sin(yaw) * cp, Math.sin(pitch), Math.cos(yaw) * cp], [r, u] = basis(dir.map(x => -x));
     // corners of the box to show, seen from the point on the floor under the centre of mass
     const ahead = long * (0.16 + 0.22 * Math.max(pace, 0)), corners = [];
@@ -1233,12 +1363,16 @@ class BodyView extends Figure {
     }
     // with a herd the frame opens up, so that the neighbours are seen too
     t.herd = mix(t.herd === undefined ? +(this.guests > 0) : t.herd, +(this.guests > 0), ease(dt, 2));
-    d *= (1 + 0.35 * t.herd) / this.zoomNow;
-    const under = add(t.at, N, this.level - dot(t.at, N)), aim = add(under, c);
+    d *= (1 + 0.35 * t.herd) * (hill ? 1.6 : this.land ? 1.15 : 1) / this.zoomNow;
+    const under = add(t.at, N, this.level - dot(t.at, N)), aim = add(add(under, c), N, hill * 0.03 * d);
     this.focus = add(under, N, up * 0.5);           // light and shadow stay with the body
     let eye = add(aim, dir, d);
     const low = this.rough ? eye[1] - this.onGround(eye)[1] - 0.12 * S : dot(eye, N) - this.level - 0.07 * S;
-    if (low < 0) eye = add(eye, N, -low);
+    if (this.land) {                               // nothing of the ground may stand between the viewer and the body
+      const feet = add(this.onGround(this.focus), N, 0.12 * S); let lift = 0;
+      for (let i = 2; i <= 20; i++) { const k = i / 20, p = lerp3(feet, eye, k); lift = Math.max(lift, (this.height(p[0], p[2]) + (0.02 + 0.14 * k) * S - p[1]) / k); }
+      t.lift = t.lift === undefined ? lift : mix(t.lift, lift, ease(dt, lift > t.lift ? 9 : 1.5)); eye = add(eye, N, Math.max(t.lift, -low));
+    } else if (low < 0) eye = add(eye, N, -low);
     const f = norm(sub(aim, eye)), [cr, cu] = basis(f);
     this.cam = { eye, r: cr, u: cu, f, aspect, d };
     // the ruler lies on the viewer's side of the path, on whole steps, and changes place only while it is invisible;
@@ -1253,7 +1387,7 @@ class BodyView extends Figure {
 
   fill(dim, accent) {
     const g = this.frame, S = this.scale, { eye, r, u, f, aspect, d } = this.cam, N = this.N;
-    const n = Math.max(0.02, d * 0.05), z = d + 60 * S;
+    const n = Math.max(0.02, d * 0.05), z = d + (this.land ? 900 : 60 * S);
     const proj = [1 / (TAN * aspect), 0, 0, 0, 0, 1 / TAN, 0, 0, 0, 0, -(z + n) / (z - n), -1, 0, 0, -2 * z * n / (z - n), 0];
     g.set(mul(proj, view(eye, r, u, f)), 0);
     // the light comes from above, over the camera's shoulder at the default view; it stays put when the camera orbits
@@ -1284,7 +1418,7 @@ class BodyView extends Figure {
     this.blocks.forEach((o, i) => this.inst.set([...o.pos, o.r, ...o.quat, ...o.core, o.kind, o.index < 0 ? 0.55 : 1, o.heat, 0, o.ghost ? 1 : 0], 16 * (MAX_SHAPES * (HERD + 1) + i)));
 
     const P = this.sprites; k = 0;
-    const sprite = (pos, size, col, a, kind, t, turn = 0, wide = 1) => { if (k < MAX_SPRITES && a > 0.002) P.set([...pos, size, ...col.map(x => Math.pow(x, 1 / 2.2)), a, kind, t, turn, wide], 12 * k++); };
+    const sprite = (pos, size, col, a, kind, t, turn = 0, wide = 1) => { if (k < MAX_SPRITES && a > 0.002) P.set([...pos, size, ...col.map(x => Math.pow(x, 1 / 2.2)), a, kind, t, turn, wide, ...(this.land && kind ? this.slopeAt(pos) : [0, 0])], 14 * k++); };
     for (const o of this.blocks) {
       const e = outline(o, this.F, N), fade = 1 - smooth(6, 10, dist(o.pos, this.com) / S), base = this.onGround(o.pos), lift = Math.max(0, dot(sub(o.pos, base), N) - (Math.abs(dot(rotate(o.quat, [o.core[0], 0, 0]), N)) + Math.abs(dot(rotate(o.quat, [0, o.core[1], 0]), N)) + Math.abs(dot(rotate(o.quat, [0, 0, o.core[2]]), N)) + o.r)), near = fade * Math.exp(-lift * 14);
       const long = e.long + 0.07 * S, wide = clamp((e.wide + 0.07 * S) / long, 0.05, 1);
@@ -1349,7 +1483,7 @@ class BodyView extends Figure {
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.bFrame); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, this.frame);
     load(this.bInst, this.inst, 16 * (this.shown.length ? MAX_SHAPES * this.shown.length + this.shown[this.shown.length - 1].n : this.nInst));
     this.shown.forEach((m, i) => { gl.bindBuffer(gl.UNIFORM_BUFFER, this.bFrames[i]); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, m.g); });
-    if (this.nSprite) load(this.bSprite, this.sprites, 12 * this.nSprite);
+    if (this.nSprite) load(this.bSprite, this.sprites, 14 * this.nSprite);
     load(this.bTrail, this.strip, 5 * this.nStrip);
     const blocks = this.blocks.length;
     if (blocks) {
@@ -1387,7 +1521,7 @@ class BodyView extends Figure {
 
     // background, then the faint reflection, then the real body, then the floor over the reflection
     gl.depthMask(false); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
-    u = use(this.pSky); gl.uniform2f(u.uTan, TAN * aspect, TAN); gl.bindVertexArray(this.vEmpty); gl.drawArrays(gl.TRIANGLES, 0, 3);
+    u = use(this.pSky); gl.uniform4fv(u.uLand, this.land ? this.lay : [0, 0, 0, 0]); gl.uniform2f(u.uTan, TAN * aspect, TAN); gl.bindVertexArray(this.vEmpty); gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
     u = use(this.pBody); gl.bindVertexArray(this.vBody);
     if (!this.rough) { gl.uniform1i(u.uPass, 1); gl.frontFace(gl.CW); bodies(); obstacles(); dressed(1, true); gl.frontFace(gl.CCW); }
@@ -1396,13 +1530,22 @@ class BodyView extends Figure {
     this.shown.forEach((m, i) => { gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrames[i]); small(i + 1, m.n); dressed(0, m.away > 4 * this.scale, i + 1, m.dressed); });
     if (this.shown.length) gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.bFrame);
     gl.disable(gl.CULL_FACE); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    u = use(this.pFloor); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tGlyph); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tHeight);
-    if (this.rough && this.fresh) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TER_N, TER_N, gl.RED, gl.FLOAT, this.heights); this.fresh = false; }
-    gl.activeTexture(gl.TEXTURE0);
-    const { lane, side, a: seen } = this.rail; gl.uniform4f(u.uRail, lane + side * (this.body.half + 0.3 * this.scale), side, seen * (1 - 0.6 * this.down), 0.085 * this.scale);
-    gl.bindVertexArray(this.vEmpty);
-    if (this.rough) { gl.uniform3f(u.uGround, 1, this.cells.i0, this.cells.k0); gl.drawArrays(gl.TRIANGLES, 0, 6 * (TER_N - 1) * (TER_N - 1)); }
-    else { gl.uniform3f(u.uGround, 0, 0, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    if (this.land) {
+      const R = this.rings; u = use(this.pLand); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tLand);
+      for (const l of R.stale) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, l * LAND_N, LAND_N, LAND_N, gl.RED, gl.FLOAT, R.v[l]);
+      R.stale.clear(); gl.activeTexture(gl.TEXTURE0); gl.uniform2iv(u.uAt, R.at.flat()); gl.bindVertexArray(this.vLand); gl.disable(gl.BLEND);
+      gl.uniform4fv(u.uLand, this.lay);
+      gl.drawElementsInstanced(gl.TRIANGLES, this.nLand - this.nHole, gl.UNSIGNED_SHORT, 2 * this.nHole, LAND.length); // all rings but for their middles
+      gl.drawElementsInstanced(gl.TRIANGLES, this.nHole, gl.UNSIGNED_SHORT, 0, 1); gl.enable(gl.BLEND);      // and the middle of the finest
+    } else {
+      u = use(this.pFloor); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.tGlyph); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.tHeight);
+      if (this.rough && this.fresh) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, TER_N, TER_N, gl.RED, gl.FLOAT, this.heights); this.fresh = false; }
+      gl.activeTexture(gl.TEXTURE0);
+      const { lane, side, a: seen } = this.rail; gl.uniform4f(u.uRail, lane + side * (this.body.half + 0.3 * this.scale), side, seen * (1 - 0.6 * this.down), 0.085 * this.scale);
+      gl.bindVertexArray(this.vEmpty);
+      if (this.rough) { gl.uniform3f(u.uGround, 1, this.cells.i0, this.cells.k0); gl.drawArrays(gl.TRIANGLES, 0, 6 * (TER_N - 1) * (TER_N - 1)); }
+      else { gl.uniform3f(u.uGround, 0, 0, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    }
 
     // light on top: trail, halos, ripples, push arrows
     gl.depthMask(false);
@@ -1439,10 +1582,10 @@ class BodyView extends Figure {
     this.ok = false; this.cam = null;
     if (!gl) return;
     c.removeEventListener('webglcontextlost', this.onLost); c.removeEventListener('webglcontextrestored', this.onBack);
-    for (const p of [this.pBody, this.pFloor, this.pSky, this.pSprite, this.pTrail, this.pArrow, this.pLook]) if (p) gl.deleteProgram(p.p);
+    for (const p of [this.pBody, this.pFloor, this.pSky, this.pSprite, this.pTrail, this.pArrow, this.pLook, this.pLand]) if (p) gl.deleteProgram(p.p);
     for (const v of [...(this.vSmall || []), ...(this.vaos || []), this.vBlock, this.vEmpty, this.vBody, this.vSprite, this.vTrail, this.vArrow]) if (v) gl.deleteVertexArray(v);
     for (const b of this.buffers || []) gl.deleteBuffer(b);
-    for (const t of [this.tShadow, this.tGlyph, this.tHeight]) if (t) gl.deleteTexture(t);
+    for (const t of [this.tShadow, this.tGlyph, this.tHeight, this.tLand]) if (t) gl.deleteTexture(t);
     if (this.fShadow) gl.deleteFramebuffer(this.fShadow);
     this.gl = null;
   }

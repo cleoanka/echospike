@@ -61,6 +61,7 @@
   const share = value => `${Math.round(value * 100)}%`;
   const HINTS = {
     terrain: "Bumps under the feet.", friction: "Low is slippery, like ice.", load: "Strapped on, up to 20 kg.", cargo: "Strapped on, up to 20 kg.", clutter: "Strewn along the way.",
+    tall: "Of the obstacles and logs.", stairs: v => (v === 0 ? "None." : "Rows of steps on the way."),
     wind: v => (v === 0 ? "No wind." : `Blows to the ${v > 0 ? "right" : "left"} of the track.`), strength: "Power of the muscles.", sag: "How late it feels its body.",
   };
   const NAMED = { load: "Weight on its back", cargo: "Weight on its back", clutter: "Obstacles", sag: "Slow senses" };
@@ -69,9 +70,31 @@
       hint: v => (v === 0 ? "The floor is level." : v > 0 ? "The track goes uphill." : "The track goes downhill.") },
     { key: "gravity", label: "Gravity", min: 1, max: 20, step: 0.01, value: creature.cfg.gravity, show: v => `${v.toFixed(1)} m/s²`,
       hint: () => `Earth has ${creature.cfg.gravity.toFixed(1)}.` },
-    ...(BodySim.settings || []).map(s => ({ ...s, label: NAMED[s.key] || s.label, show: ["terrain", "strength", "clutter"].includes(s.key) ? share : plain(s), hint: HINTS[s.key] || "" })),
+    ...(BodySim.settings || []).map(s => ({ ...s, label: NAMED[s.key] || s.label, show: ["terrain", "strength", "clutter", "tall"].includes(s.key) ? share : s.key === "stairs" ? v => `${Math.round(v * 100)} cm` : plain(s), hint: HINTS[s.key] || "" })),
   ];
   for (const { key, value } of WORLD) state.world[key] = value;
+  // The generated maps. state.world.map is null on flat ground, else { map, seed, ...settings }.
+  const MAPS = BodyView.features?.maps && BodySim.maps ? {
+    mountain: { label: "Mountain", settings: [
+      { key: "steepness", label: "Steepness", step: 1, show: v => `${v}°`, hint: v => (v > 0 ? "Uphill on the whole." : v < 0 ? "Downhill on the whole." : "As much up as down.") },
+      { key: "size", label: "Ridge size", step: 1, show: v => `${v} m`, hint: "From one ridge to the next." },
+      { key: "roughness", label: "Roughness", step: 0.05, show: share, hint: "Broken ground underfoot." },
+      { key: "rocks", label: "Rocks", step: 0.05, show: share, hint: "How many stick out." },
+      { key: "path", label: "Path", step: 0.05, show: share, hint: "How clear a way winds along." },
+    ] },
+    wild: { label: "Wild land", settings: [
+      { key: "height", label: "Bump height", step: 0.01, show: v => `${Math.round(v * 100)} cm`, hint: "Mounds and hollows." },
+      { key: "width", label: "Bump width", step: 0.1, show: v => `${v.toFixed(1)} m`, hint: "Narrow bumps stay lower." },
+      { key: "ditches", label: "Ditches", step: 0.05, show: share, hint: "How deep they are." },
+      { key: "rocks", label: "Rocks", step: 0.05, show: share, hint: "How many stick out." },
+      { key: "slope", label: "Slope", step: 1, show: v => `${v}°`, hint: v => (v > 0 ? "Uphill on the whole." : v < 0 ? "Downhill on the whole." : "Level on the whole.") },
+    ] },
+  } : null;
+  if (MAPS) state.world.map = null;
+  const NO_USE = ["tilt", "terrain"];               // a map has its own slope and bumps, so these two sliders go away
+  const mapped = (map, seed = Math.floor(Math.random() * 1e6)) => (map ? { ...BodySim.mapOf(map), seed } : null);
+  const mapCode = map => (map ? BodySim.mapText(map) : "");
+  const mapKind = map => mapCode(map).replace(/:\d*/, "");   // the same settings, whatever the seed
   // Everything a preset does not name is normal.
   const PRESETS = [
     ["normal", "Normal", {}, "Flat ground, Earth gravity."],
@@ -80,9 +103,12 @@
     ["storm", "Storm", { wind: 0.6 * (WORLD.find(s => s.key === "wind")?.max || 0), friction: 0.7 }, "Side wind on wet ground."],
     ["rough", "Rough", { terrain: 0.7 }, "Bumps under every step."],
     ["obstacles", "Obstacles", { clutter: 0.5 }, "Logs, steps, stones and crates."],
+    ["mountain", "Mountain", { map: "mountain" }, "Ridges, valleys and rocks. Expect falls."],
+    ["wild", "Wild land", { map: "wild" }, "Mounds, hollows, ditches and rocks."],
   ].filter(([, , changes]) => Object.keys(changes).every(key => key in state.world));
-  const presetWorld = changes => Object.fromEntries(WORLD.map(({ key, value }) => [key, changes[key] ?? value]));
-  const inWorld = changes => Object.entries(presetWorld(changes)).every(([key, value]) => Math.abs(value - state.world[key]) < 1e-6);
+  const presetWorld = changes => ({ ...Object.fromEntries(WORLD.map(({ key, value }) => [key, changes[key] ?? value])), ...(MAPS && { map: changes.map || null }) });
+  const sameWorld = (a, b) => WORLD.every(({ key }) => Math.abs(a[key] - b[key]) < 1e-6) && mapKind(a.map) === mapKind(b.map);
+  const inWorld = changes => sameWorld(presetWorld(changes), state.world);
 
   // The settings of the training, which the trainer takes at any time
   const TRAINING_SETTINGS = [
@@ -155,6 +181,7 @@
       this.lying = find(".lying");
       this.falls = this.root.querySelectorAll("[data-falls]");
       this.flips = this.root.querySelector("[data-flips]");
+      this.climb = this.root.querySelector("[data-climb]");
       this.out = {};
       for (const el of this.root.querySelectorAll("[data-out]")) this.out[el.dataset.out] = el;
       this.bars = {};
@@ -277,6 +304,7 @@
       this.over = false;
       this.herd = [];
       this.wanted = JSON.stringify(this.world());
+      this.map = mapCode(state.world.map);
       const best = creature.records[this.brain];     // the flag stands still while a life passes it
       this.flag = best?.distance >= 1 ? best.x : null;
       if (record) this.perform(this.sim, "world", this.life.log[this.cursor++].value);
@@ -454,6 +482,8 @@
       set("falls", String(this.sim.state.falls || 0));
       set("getUps", String(this.sim.state.getUps || 0));
       this.flips.hidden = !this.canFlip();
+      this.climb.hidden = !this.sim.map;
+      unit("climbed", metres(this.sim.state.climbed || 0), "m");
       set("flips", `${this.sim.state.flipsLanded || 0} of ${this.sim.state.flips || 0}`);
       unit("rate", (sum(this.recent.map(f => f.rate)) / Math.max(this.recent.length, 1)).toFixed(0), "/s");
       const cost = {};
@@ -1003,7 +1033,7 @@
     press("auto-getup", value => (value === "on") === state.autoGetUp);
     const flips = lanes.some(lane => lane.canFlip());
     $("flip").hidden = !flips;
-    $("getup-hint").textContent = flips ? "Key G gets up, key F flips. Flips need normal ground." : lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
+    $("getup-hint").textContent = flips ? "G gets up, F flips on normal ground." : lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
     $("sense-hint").textContent = SENSES[state.senses];
     press("presets", value => inWorld(PRESETS.find(([key]) => key === value)[2]));
     $("obstacle-box").hidden = !drawable.obstacles || !lanes[0].sim.addObstacle;
@@ -1013,23 +1043,62 @@
     const preset = PRESETS.find(([, , changes]) => inWorld(changes));
     $("preset-hint").textContent = preset ? preset[3] : "Your own mix, set in the World tab.";
     showSliders.forEach(show => show());
+    showMap();
+    if (lanes.some(lane => lane.map !== mapCode(state.world.map))) restart();   // another map is another start
     lanes.forEach(lane => lane.applyWorld());
     refreshTraining();
+  }
+
+  /* ---------- the maps ---------- */
+
+  let draft = null;                                 // the map while one of its sliders is dragged; the stage gets it at the end
+
+  function showMap() {
+    if (!MAPS) return;
+    const { map } = state.world, kind = map?.map || "flat";
+    press("maps", value => value === kind);
+    for (const name of Object.keys(MAPS)) $(`map-${name}`).hidden = name !== kind;
+    for (const key of NO_USE) $(`world-sliders-${key}`).closest(".control").hidden = Boolean(map);
+    $("new-map").hidden = $("map-code").hidden = !map;
+    if (document.activeElement !== $("map-code")) $("map-code").value = mapCode(map);
+    $("map-hint").textContent = map ? "Every change starts again. The code holds the whole map: copy it, or paste another." : "Endless flat ground.";
+  }
+
+  function setMap(map) {
+    draft = null;
+    state.world = { ...state.world, map };
+    if (map) for (const { key, value } of WORLD) if (NO_USE.includes(key)) state.world[key] = value;
+    keepOwn();
+  }
+
+  function pasteMap() {
+    const text = $("map-code").value.trim();
+    if (text === mapCode(state.world.map)) return;
+    let map;
+    try { map = BodySim.mapOf(text); } catch { /* another word */ }
+    if (map) setMap(mapped(map, map.seed ?? undefined));
+    $("map-code").value = mapCode(state.world.map);
+    refresh();
+    if (!map) $("map-hint").textContent = "That is not the code of a map.";
+  }
+
+  // The world made with the sliders is also the one that "Own world" trains in.
+  function keepOwn() {
+    if (train.world.key === "own" || train.world.mix.includes("own")) { train.world.own = { ...state.world }; applyTrainWorld(); }
   }
 
   /* ---------- learning while it lives ---------- */
 
   // What the page calls the world on stage. The brain has no names, it only feels a difference.
   function worldLabel(world = state.world) {
-    const same = other => WORLD.every(({ key }) => Math.abs(world[key] - other[key]) < 1e-6);
-    const preset = PRESETS.find(([, , changes]) => same(presetWorld(changes)));
+    const preset = PRESETS.find(([, , changes]) => sameWorld(presetWorld(changes), world));
     if (preset) return preset[0] === "normal" ? "plain" : preset[1].toLowerCase();
     const says = {
       tilt: v => (v > 0 ? "uphill" : "downhill"), gravity: v => (v > creature.cfg.gravity ? "heavy" : "light"), load: v => `${v} kg`, wind: () => "wind",
       strength: v => (v < 1 ? "weak muscles" : "strong muscles"), friction: v => (v < 1 ? "slippery" : "more grip"),
     };
-    return WORLD.filter(({ key, value }) => Math.abs(world[key] - value) > 1e-6)
-      .map(({ key, label }) => (says[key] ? says[key](world[key]) : label.toLowerCase())).join(" + ");
+    return [...(world.map ? [MAPS[world.map.map].label.toLowerCase()] : []), ...WORLD.filter(({ key, value }) => Math.abs(world[key] - value) > 1e-6)
+      .map(({ key, label }) => (says[key] ? says[key](world[key]) : label.toLowerCase()))].join(" + ");
   }
 
   // The Try it button: plain ground and a hard world, twice, so that the second meeting can be seen. Brains keep changing,
@@ -1909,8 +1978,8 @@
 
   // The names of the settings differ a little between a body on stage and a training
   function trainingWorld(key) {
-    const { tilt, load, ...rest } = key === "own" ? train.world.own || state.world : presetWorld(PRESETS.find(([k]) => k === key)[2]);
-    return { ...rest, ...(load === undefined ? {} : { cargo: load }), floorTilt: tilt * Math.PI / 180, name: worldName(key) };
+    const { tilt, load, map, ...rest } = key === "own" ? train.world.own || state.world : presetWorld(PRESETS.find(([k]) => k === key)[2]);
+    return { ...rest, ...(MAPS && { map: map ? { ...BodySim.mapOf(map), seed: null } : null }), ...(load === undefined ? {} : { cargo: load }), floorTilt: tilt * Math.PI / 180, name: worldName(key) };
   }
 
   function applyTrainWorld() {
@@ -1953,7 +2022,7 @@
     press("train-in", value => active.includes(value));
     $("mix").setAttribute("aria-pressed", mix.length > 0);
     $("train-in-hint").textContent = mix.length === 1 ? "Press more worlds to mix them." : mix.length ? "It meets all of these in turn, to keep its old skills."
-      : key === "own" ? "It is set with the sliders of the World tab." : train.newest ? "Change it any time, the brains stay. The stage keeps its own world." : "";
+      : trainingWorld(key).map ? "Every try gets a new map." : key === "own" ? "It is set with the sliders of the World tab." : train.newest ? "Change it any time, the brains stay. The stage keeps its own world." : "";
     const names = Object.keys(train.byWorld), table = $("worlds"), cell = (tag, text, className = "") => Object.assign(document.createElement(tag), { textContent: text, className });
     const row = (first, texts, className = "") => { const tr = cell("tr", "", className); tr.append(cell("th", first), ...texts); return tr; };
     table.replaceChildren(...(names.length ? [
@@ -2100,8 +2169,12 @@
     ...WORLD.map(setting => addSlider("world-sliders", setting, () => state.world[setting.key],
       value => {
         state.world[setting.key] = value;
-        if (train.world.key === "own" || train.world.mix.includes("own")) { train.world.own = { ...state.world }; applyTrainWorld(); }
+        keepOwn();
       }, () => setting.value)),
+    ...Object.entries(MAPS || {}).flatMap(([name, { settings }]) => settings.map(setting => {
+      const [min, usual, max] = BodySim.maps[name][setting.key], now = () => [draft, state.world.map].find(map => map?.map === name)?.[setting.key] ?? usual;
+      return addSlider(`map-${name}`, { ...setting, min, max }, now, value => { draft = { ...(draft || state.world.map), [setting.key]: value }; }, () => usual);
+    })),
   ];
   // Until a run exists, the settings of a fresh one from the chosen start are shown.
   const fresh = new Map();
@@ -2141,7 +2214,19 @@
     state.autoGetUp = value === "on";
     try { localStorage.setItem(GET_UP, value); } catch { /* it works, but is not remembered */ }
   });
-  choose("presets", value => { state.world = presetWorld(PRESETS.find(([key]) => key === value)[2]); });
+  choose("presets", value => {
+    const changes = PRESETS.find(([key]) => key === value)[2], world = presetWorld(changes);
+    if (!inWorld(changes)) state.world = { ...world, ...(MAPS && { map: mapped(world.map) }) };
+  });
+  if (MAPS) {
+    $("map-box").hidden = false;
+    fillButtons("maps", [["flat", "Flat"], ...Object.entries(MAPS).map(([key, { label }]) => [key, label])]);
+    choose("maps", value => { if (value !== (state.world.map?.map || "flat")) setMap(value === "flat" ? null : mapped(value)); });
+    $("new-map").addEventListener("click", () => { setMap(mapped(state.world.map)); refresh(); });
+    for (const name of Object.keys(MAPS)) $(`map-${name}`).addEventListener("change", () => { if (draft) { setMap(draft); refresh(); } });
+    $("map-code").addEventListener("change", pasteMap);
+    $("map-code").addEventListener("focus", event => event.target.select());
+  }
   $("reset").addEventListener("click", () => { state.world = presetWorld({}); refresh(); });
   $("run-herd").addEventListener("click", () => {
     state.herd = !(state.herd && creature.brain === "yours" && !state.compare);
@@ -2162,7 +2247,7 @@
   choose("tools", tool => { state.tool = state.tool === tool ? null : tool; });
   $("clear").addEventListener("click", () => {
     state.placed = [];
-    if ("clutter" in state.world) state.world.clutter = 0;
+    for (const key of ["clutter", "stairs"]) if (key in state.world) state.world[key] = 0;
     lanes.forEach(lane => { lane.applyWorld(); lane.act("clear"); });
     refresh();
   });

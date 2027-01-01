@@ -76,6 +76,8 @@ After a fall it stood again within 6 s in 59% of the cases, against 26%. It pays
 
 <img src="assets/live_flip.png" width="100%" alt="The backflip: crouch, swing the arms, jump, upside down in the air, land on both feet">
 
+**Mountain and Wild land.** Two maps are made by a formula from a number, so every *New map* is another land and the same code always gives the same one. Their slopes, ridges, bumps, ditches and rocks can be set, in Walk, in Play and for training. They are hard: the brains shown have not been trained on them. An earlier human brain walked 30 s without a fall on 59% of easy mountain maps and on none of middle steepness; on rugged land with middle settings it was 88%.
+
 **The human can be dressed.** The Look tab offers a robot, a man and a woman, three outfits, five hair styles and colours. A look is one skinned mesh made in the browser over the same body, so nothing is downloaded and nothing is trained again: physics and brain do not know about it.
 
 **The dog has both kinds of brain.** The default one was trained like the human and in the same mix of worlds, with rewards for a foot path and an order of footfalls but no recorded animal movement. It follows speed orders up to 3.5 m/s and turns, also on the spot. Over 24 kinds of world it stays up for 15 s in 97% of the runs, against 83% for its earlier brain, which knew plain ground only; it never fell after two full-strength kicks on plain ground. It gets up with a second spiking brain, on plain ground every time and in 84% over all worlds, against 57%. With 10 kg or more on its back it cannot get up yet. The evolved one stays selectable.

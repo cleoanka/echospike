@@ -43,6 +43,10 @@
   let learnt = 0;                                   // the first hints: 0 walk, 1 run, 2 done
   const held = new Map();                           // what holds a control down (a key or a finger): the control
 
+  // The maps, when the engine makes them and the drawing shows them. null is the ground of the scene.
+  const MAPS = BodyView.features?.maps && BodySim.maps ? { flat: "Flat", mountain: "Mountain", wild: "Wild land" } : null;
+  let map = null;
+
   const GET_UP = "echospike.play.getup";            // remembers the switch
   try { autoGetUp = localStorage.getItem(GET_UP) === "on"; } catch { /* storage is switched off */ }
 
@@ -129,6 +133,7 @@
     sim = new BodySim(creature.brain, { body: creature.key });
     sim.creature = creature.key;
     Object.assign(sim, scene.world, { pushes: false, autoGetUp, learning });
+    if (map) sim.map = map;
     const { nHidden, nMotor } = sim.cfg;
     set("blurb", `You steer it. Your keys only give orders: a brain of ${EchoUI.count(nHidden + nMotor)} spiking neurons (${nHidden} inner) moves the muscles and keeps the balance.`);
   }
@@ -147,6 +152,8 @@
     for (const button of $("creatures").children) button.setAttribute("aria-pressed", button.dataset.value === creature.key);
     for (const button of $("rise").children) button.setAttribute("aria-pressed", (button.dataset.value === "on") === autoGetUp);
     for (const button of $("learning").children) button.setAttribute("aria-pressed", (button.dataset.value === "on") === learning);
+    for (const button of $("maps").children) button.setAttribute("aria-pressed", button.dataset.value === (map?.map || "flat"));
+    $("new-map").disabled = !map;
     $("learning-box").hidden = !sim.canLearn;
     $("look").hidden = !EchoLook || creature.key !== "human";
   }
@@ -163,6 +170,7 @@
       : speed > 0.35 && order.speed < 0 ? "Walking backwards" : speed > 2.2 ? "Running" : speed > 0.35 ? "Walking" : turning ? "Turning" : "Standing");
     set("speed", speed.toFixed(1));
     set("asked", asked.speed.toFixed(1));
+    set("climbed", map ? `${(sim.state.climbed || 0).toFixed(1).replace("-0.0", "0.0")} m above the start` : "");
     set("falls", falls ? `Falls ${falls}, got up ${getUps}` : "");
     const { memories = [], current, canRemember, event } = sim.learned || {};
     if (event && event !== named && event.type === "new") sim.nameMemory(event.id, `something new ${event.id}`);   // Play has one world, so it cannot tell what changed
@@ -249,13 +257,14 @@
     showKeys();
   });
 
-  $("creatures").append(...creatures.map(({ key, label }) => {
+  const buttons = pairs => pairs.map(([value, label]) => {
     const button = document.createElement("button");
     button.type = "button";
-    button.dataset.value = key;
+    button.dataset.value = value;
     button.textContent = label;
     return button;
-  }));
+  });
+  $("creatures").append(...buttons(creatures.map(({ key, label }) => [key, label])));
   $("creatures").addEventListener("click", event => {
     const button = event.target.closest("button");
     if (!button || button.dataset.value === creature.key) return;
@@ -263,6 +272,22 @@
     release();
     start();
   });
+
+  function useMap(name) {
+    map = name === "flat" ? null : { ...BodySim.mapOf(name), seed: Math.floor(Math.random() * 1e6) };
+    sim.map = map;
+    release();
+    start();
+  }
+  if (MAPS) {
+    $("map-box").hidden = false;
+    $("maps").append(...buttons(Object.entries(MAPS)));
+    $("maps").addEventListener("click", event => {
+      const name = event.target.closest("button")?.dataset.value;
+      if (name && name !== (map?.map || "flat")) useMap(name);
+    });
+    $("new-map").addEventListener("click", () => useMap(map.map));
+  }
 
   EchoLook?.fillRow($("look"));
   // The row may need more lines on a narrow screen: everything else on the stage starts below it.
