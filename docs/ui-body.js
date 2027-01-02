@@ -403,9 +403,9 @@
 
     canFlip() { return this.sim.skills.includes("flip"); }
 
-    // Standing or walking, and not in the middle of another flip
+    // Standing or moving, not in the middle of another flip, and not with a load: no flip lands with that
     freeToFlip() {
-      return this.canFlip() && !this.over && !this.sim.state.down && !this.sim.held && !this.sim.flipping();
+      return this.canFlip() && !this.over && !this.sim.state.down && !this.sim.held && !this.sim.flipping() && !(this.sim.load >= 10);
     }
 
     isDown() { return Boolean(this.sim.state.down) && !this.over; }
@@ -1033,7 +1033,7 @@
     press("auto-getup", value => (value === "on") === state.autoGetUp);
     const flips = lanes.some(lane => lane.canFlip());
     $("flip").hidden = !flips;
-    $("getup-hint").textContent = flips ? "G gets up, F flips on normal ground." : lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
+    $("getup-hint").textContent = flips ? "G gets up, F flips on normal ground, without a load." : lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
     $("sense-hint").textContent = SENSES[state.senses];
     press("presets", value => inWorld(PRESETS.find(([key]) => key === value)[2]));
     $("obstacle-box").hidden = !drawable.obstacles || !lanes[0].sim.addObstacle;

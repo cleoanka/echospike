@@ -1707,6 +1707,7 @@
       life.jump = null;
       ear.seat = env.jump = 0;
       back.on = false;
+      drift.fill(0);
       env.getUp = env.startFlip = env.jumpHold = pressed = false;
       if (seats[2].net.H || seats[4].net.H) env.flip = 0; // the last life may have ended in a flip
       habit.resting = habit.error = habit.ordered = 0;
@@ -2244,14 +2245,20 @@
     // the body is slow enough for it and the step is right.
     // In a run a body with a brain for it flips forwards instead: that one takes over in the run, is ordered nothing but
     // the flip, and gives the body back as soon as it is on its feet again, to the walking brain that has listened.
-    const FRONT = { soonest: 1, longest: 2.5, hop: 0.12, calm: 0.06, tall: 0.9, upright: 0.95, turn: 5.2, awake: 0.75 }; // s and shares
+    // Which one it is goes by the ordered speed: from 1.5 m/s (FRONT.from beside the least pace of the front flip) on it runs up to
+    // FRONT.order above that, otherwise it slows down to FRONT.back. The moment comes when its pace, without the ups and
+    // downs of the steps, is right.
+    const drift = [0, 0];
+    const smooth = () => sqrt(drift[0] * drift[0] + drift[1] * drift[1]);
+    const forwards = () => seats[4].net.H > 0 && (env.speed >= seats[4].own.slowest + FRONT.from || !seats[2].net.H && env.speed > 1);
+    const FRONT = { from: -0.3, order: 0.4, enough: 0.2, back: 1.2, patience: 2.5,  soonest: 1, longest: 2.5, hop: 0.12, calm: 0.06, tall: 0.9, upright: 0.95, turn: 5.2, awake: 0.75 }; // s and shares
     const FLIP = { order: 1.6, hop: 0.09, soonest: 1.2, longest: 4, turn: 5.5 }; // s and rad
     const inFlip = () => life.flip === "ready" || life.flip === "air" || life.flip === "landing";
     function leap() {
       const before = life.flip;
       if (env.startFlip) {
         env.startFlip = false;
-        const front = seats[4].net.H > 0 && pace() >= seats[4].own.slowest && env.speed > 0;
+        const front = forwards();
         if (!life.fell && !inHand() && before !== "slowing" && !inFlip() && !busy() && (front || seats[2].net.H)) {
           begin("slowing");
           life.flipWay = front ? -1 : 1;
@@ -2269,17 +2276,23 @@
           ear.seat = 0;
         } else if (ear.seat === 4) {
           const { slowest, fastest, listen: least } = seats[4].own;
-          env.speed = min(max(env.speed, slowest), max(fastest, slowest)); // it runs on
+          env.speed = min(max(env.speed, slowest + FRONT.order), max(fastest, slowest + FRONT.order)); // it runs on, or a little faster
           ear.time += cfg.dtTick;
-          if ((ear.time > (least || 0) + cfg.dtTick - 1e-9) && ripe()) {
+          if (smooth() >= slowest + FRONT.enough && ear.time > (least || 0) + cfg.dtTick - 1e-9 && ripe()) {
             takeOver();
             begin("ready");
             life.flips++;
+          } else if (life.flipTime > FRONT.patience && seats[2].net.H) { // it does not get fast enough, uphill or with a load
+            begin("slowing");
+            life.flipWay = 1;
+            ear.seat = 0;
+            if (seats[2].own.listen !== null) attend(2);
           }
         } else if (ear.seat === 2) {
           const { fastest } = seats[2].own;
-          env.speed = min(max(env.speed, 0), fastest); // not faster than it can, and never backwards
-          if (pace() < fastest + 0.1 && ripe()) {
+          const most = seats[4].net.H ? min(fastest, FRONT.back) : fastest; // not faster than it can, and never backwards
+          env.speed = min(max(env.speed, 0), most);
+          if ((seats[4].net.H ? smooth() : pace()) < most + 0.1 && ripe()) {
             takeOver();
             begin("ready");
             life.flips++;
@@ -2489,6 +2502,7 @@
 
     // One tick: sense, think and move T times. A fallen body goes limp and stays in the world.
     function tick(silent) {
+      if (seats[4].net.H) for (let r = 0; r < 2; r++) drift[r] += (vel[3 + 2 * r] - drift[r]) * cfg.dtTick / 0.25; // m/s, over a quarter of a second
       if (seats[2].net.H || seats[4].net.H) leap();
       if (seats[3].net.H) hop();
       if (life.fell && seats[1].net.H) lie();
@@ -2572,7 +2586,7 @@
       out[at + 7] = calmness.shake;
     }
 
-    return { loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, teach, remember, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
+    return { forwards, loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, teach, remember, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
              get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
              tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, sight, look, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, setLand, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, high, jumpGather: () => seats[3].own.gather, inJump, clearance, ear, onMap: () => land !== null, slopeAt: (x, z) => { heightAt(x, z); return [slope[0] - env.nx / env.ny, slope[1]]; }, calmness, retime: () => { startX = feetX(); } };
@@ -3971,8 +3985,7 @@
     }
     // Whether s.flip() would be a front flip now.
     frontflipNow() {
-      const { vel, env } = this.engine;
-      return this.canFrontFlip && env.speed > 0 && Math.hypot(vel[3], vel[5]) >= (this.brain.frontflip.params?.slowest ?? 2.2);
+      return this.canFrontFlip && this.engine.forwards();
     }
     // Gather for a jump while true, and jump when it becomes false: the longer, the higher. Says whether it will.
     jumpHold(on) {

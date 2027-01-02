@@ -78,7 +78,7 @@ After a fall it stood again within 6 s in 59% of the cases, against 26%. It pays
 
 **Mountain and Wild land.** Two maps are made by a formula from a number, so every *New map* is another land and the same code always gives the same one. Their slopes, ridges, bumps, ditches and rocks can be set, in Walk, in Play and for training. They are hard: the brains shown have not been trained on them. An earlier human brain walked 30 s without a fall on 59% of easy mountain maps and on none of middle steepness; on rugged land with middle settings it was 88%.
 
-**It does a front flip out of a run.** Above about 2 m/s the same key gives a front flip instead of a backflip, without a stop, and the body runs on. A spiking brain of its own takes over after listening to the run for 0.3 s. In 48 unseen tries per speed it landed all at 2.5 and 3 m/s and 71% at 3.8 m/s, so Play runs at 3.2 m/s. Landing costs speed for a few seconds.
+**It does a front flip out of a run.** At an ordered speed of 1.5 m/s and more the same key gives a front flip instead of a backflip, without a stop, and the body runs on. A spiking brain of its own takes over after listening to the run for 0.3 s. In 48 unseen tries per speed it landed all at 2.5 and 3 m/s and 71% at 3.8 m/s, so Play runs at 3.2 m/s. Landing costs speed for a few seconds.
 
 **The human can be dressed.** The Look tab offers a robot, a man and a woman, three outfits, five hair styles and colours. A look is one skinned mesh made in the browser over the same body, so nothing is downloaded and nothing is trained again: physics and brain do not know about it.
 
