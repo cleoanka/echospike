@@ -1033,7 +1033,7 @@
     press("auto-getup", value => (value === "on") === state.autoGetUp);
     const flips = lanes.some(lane => lane.canFlip());
     $("flip").hidden = !flips;
-    $("getup-hint").textContent = flips ? "G gets up, F flips on normal ground, without a load." : lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
+    $("getup-hint").textContent = flips ? "G gets up, F flips on normal ground." : lanes.some(lane => lane.weights.getup) ? "A second spiking brain does this. Key G." : "Or press G while it lies.";
     $("sense-hint").textContent = SENSES[state.senses];
     press("presets", value => inWorld(PRESETS.find(([key]) => key === value)[2]));
     $("obstacle-box").hidden = !drawable.obstacles || !lanes[0].sim.addObstacle;
@@ -1232,10 +1232,12 @@
       : learned.active ? "It is learning now." : sim.state.down ? "It pauses until it stands again." : !ordered ? "It pauses while it stands. Order it to walk." : "It pauses for a few seconds after a start, a new order or a fall.");
     set("lead", !tour ? "" : tour.done ? "The tour is over." : tour.step < 0 ? "The tour starts then."
       : `Tour ${tour.step + 1} of ${TOUR.length}: ${tourName(tour.step)}, ${Math.ceil(tour.left)} s.`);
+    set("late", !learned.delay ? "" : `It has found out that its senses come ${learned.delay} ms late, and now acts ahead.`);
+    set("make-late", state.world.sag > 0 ? "Senses on time again" : "Make its senses 0.08 s late");
     set("error-own", speed(learned.error));
     set("error-twin", twin ? speed(twin.learned.error) : "–");
     showMemories(memories, current, lane.meetings);
-    $("forget").disabled = $("learned-save").disabled = !(learned.changed > 0 || memories.length > 1);
+    $("forget").disabled = $("learned-save").disabled = !(learned.changed > 0 || learned.delay > 0 || memories.length > 1);
     $("learned-name").placeholder = learnedName();
     drawCurves(curve);
   }
@@ -1319,8 +1321,8 @@
 
   // A learned brain is saved without a training: it is the trained brain and the small change it made to itself.
   async function saveLearned() {
-    const [lane] = lanes, name = $("learned-name").value.trim() || learnedName(), { changed, memories } = lane.sim.learned;
-    if (!(changed > 0) && memories.length < 2) return;
+    const [lane] = lanes, name = $("learned-name").value.trim() || learnedName(), { changed, delay, memories } = lane.sim.learned;
+    if (!(changed > 0) && !(delay > 0) && memories.length < 2) return;
     const { generation, lived, ...brain } = lane.sim.learnedBrain();
     const text = JSON.stringify({ app: APP, version: 1, body: creature.key, kind: "learned", name, changed, generation: lane.generation || 0, meetings: lane.meetings, brain });
     try {
@@ -2228,6 +2230,7 @@
     $("map-code").addEventListener("focus", event => event.target.select());
   }
   $("reset").addEventListener("click", () => { state.world = presetWorld({}); refresh(); });
+  $("make-late").addEventListener("click", () => { state.world = { ...state.world, sag: state.world.sag > 0 ? 0 : 0.08 }; refresh(); });
   $("run-herd").addEventListener("click", () => {
     state.herd = !(state.herd && creature.brain === "yours" && !state.compare);
     if (state.herd) { state.compare = false; state.learning = false; train.look = "newest"; }

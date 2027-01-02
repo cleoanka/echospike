@@ -206,6 +206,11 @@
         sided: s => plan.sided(s).map(l => (l.parent === "waist" ? { ...l, parent: "chest" } : l)),
       };
     },
+    // params.spine 2: the dog with stronger muscles in its spine, everything else the same.
+    strong(plan) {
+      const drives = { "spine turn": [90, 24], "spine twist": [90, 24], spine: [165, 42] };
+      return { ...plan, mid: plan.mid.map(l => (drives[l.name] ? { ...l, max: drives[l.name][0], kd: drives[l.name][1] } : l)) };
+    },
     /* params.softSpine: the raptor with a trunk of two halves, held together by springs and dampers; the brain neither
        moves nor feels these two joints. */
     soft(plan) {
@@ -222,7 +227,7 @@
       };
     },
   };
-  const trunkOf = (key, params) => (key === "human" && params?.spine === 2 ? "spine" : key === "raptor" && params?.softSpine ? "soft" : "");
+  const trunkOf = (key, params) => (key === "human" && params?.spine === 2 ? "spine" : key === "dog" && params?.spine === 2 ? "strong" : key === "raptor" && params?.softSpine ? "soft" : "");
 
   /* params.eyes: sight, for brains that ask for it. Rays start between the eyes and turn with the head: three rows that
      meet flat ground near, in the middle and far ahead when the body stands in the pose of the plan, from left to right.
@@ -1711,6 +1716,9 @@
       env.getUp = env.startFlip = env.jumpHold = pressed = false;
       if (seats[2].net.H || seats[4].net.H) env.flip = 0; // the last life may have ended in a flip
       habit.resting = habit.error = habit.ordered = 0;
+      fore.count = fore.seen = 0;
+      fore.used.fill(0);
+      fore.error.fill(0);
       pause(HABIT.warm);
       stand = base[1];
       if (obs.n > 0) {
@@ -1933,12 +1941,94 @@
       for (let i = 0; i < NI; i++) if (!cfg.inner[i]) sense[i] = past[then * NI + i];
     }
 
+    /* Learning how late the senses are, and leading them by that. From what it felt a tick ago and from its own commands
+       the body foresees what it will feel next: a small linear model (fore.model, see foresight below) that a hidden copy
+       of it found on plain ground. It does so for commands of 0 to 10 ticks ago, and the delay whose forecasts fail least
+       over the last seconds is how late its nerves are. Then it runs the model on over the commands that it has given
+       since, and feels a good part of that change now. It is never told the delay. */
+    const LEAD = { most: 10, gain: 0.7, fade: Math.exp(-cfg.dtTick / 2), margin: 0.97, sure: 25, cap: 1.5, deaf: 25 }; // deaf: errors above 5 usual ones count no more
+    const sensed = [[0, 1], [2, 3], [4, 5], ...[0, 1, 2, 3, 4].map(n => [midIn + sideIn + n, midIn + n]), ...[...cfg.angles, ...cfg.speeds].map(h => [h.plus, h.minus]), ...cfg.sensors.map(l => [l.sense, -1])];
+    const NF = sensed.length, ND = NF + NM + 4, KEEP = 2 * LEAD.most + 2;
+    const fore = { model: null, ticks: 0, seen: 0, watch: false, on: false, leads: false, error: new Float64Array(LEAD.most + 1), count: 0, size: NF, width: ND,
+                   felt: new Float64Array(KEEP * NF), given: new Float64Array(KEEP * NM), clock: new Float64Array(2 * KEEP), used: new Float64Array(NM),
+                   next: new Float64Array(NF), part: new Float64Array(NF), change: new Float64Array(NF) };
+    const ago = n => ((fore.count - 1 - n) % KEEP + KEEP) % KEEP; // the place of n ticks ago
+    const capped = v => min(max(v, -LEAD.cap), LEAD.cap);
+    // The forecast of the change within a tick, but for the commands; x: the senses, n: of how many ticks ago the clock is.
+    function expect(x, at, n, out) {
+      const { weights } = fore.model, c = 2 * ago(n);
+      out.fill(0);
+      const more = (v, a) => { if (v) for (let i = 0, w = a * NF; i < NF; i++) out[i] += v * weights[w + i]; };
+      for (let a = 0; a < NF; a++) more(x[at + a], a);
+      more(fore.clock[c], NF + NM); more(fore.clock[c + 1], NF + NM + 1); more(env.speed / 2, NF + NM + 2); more(1, NF + NM + 3);
+    }
+    function urge(n, out) { // and what the commands of n ticks ago add to it
+      const { weights } = fore.model, g = NM * ago(n);
+      for (let m = 0; m < NM; m++) {
+        const v = fore.given[g + m];
+        if (v) for (let i = 0, w = (NF + m) * NF; i < NF; i++) out[i] += v * weights[w + i];
+      }
+    }
+    function foresee(t) { // in every substep of the walking brain, after it has felt
+      for (let m = 0; m < NM; m++) fore.used[m] += drive[m];
+      if (t === 0) {
+        fore.count++;
+        const here = ago(0) * NF;
+        for (let i = 0; i < NF; i++) fore.felt[here + i] = capped(sense[sensed[i][0]]);
+        for (let m = 0, g = ago(0) * NM; m < NM; m++) { fore.given[g + m] = fore.used[m] / T; fore.used[m] = 0; }
+        fore.clock[2 * ago(0)] = sin(life.phase); fore.clock[2 * ago(0) + 1] = cos(life.phase);
+        fore.leads = false;
+        if (fore.model && fore.count > 2 * LEAD.most) {
+          if (env.learning && fore.count > LEAD.sure) judge();
+          if (fore.ticks > 0) lead();
+        }
+      }
+      if (!fore.leads) return;
+      for (let i = 0; i < NF; i++) {
+        const [plus, minus] = sensed[i], d = fore.change[i];
+        sense[plus] += d;
+        if (minus >= 0) sense[minus] -= d;
+      }
+    }
+    function judge() {
+      const { noise } = fore.model, { felt, error, next, part } = fore, was = ago(1) * NF, here = ago(0) * NF;
+      expect(felt, was, 0, next);
+      let best = 0;
+      for (let k = 0; k <= LEAD.most; k++) {
+        part.set(next);
+        urge(k, part);
+        let sum = 0;
+        for (let i = 0; i < NF; i++) sum += min((felt[here + i] - felt[was + i] - part[i]) ** 2 / noise[i], LEAD.deaf);
+        error[k] = error[k] * LEAD.fade + sum / NF;
+        if (error[k] < error[best]) best = k;
+      }
+      if (++fore.seen > LEAD.sure && best !== fore.ticks && error[best] < LEAD.margin * error[fore.ticks]) fore.ticks = best;
+    }
+    function lead() {
+      const { felt, next, part, change } = fore, here = ago(0) * NF;
+      for (let i = 0; i < NF; i++) next[i] = felt[here + i];
+      for (let n = fore.ticks - 1; n >= 0; n--) {
+        expect(next, 0, n, part);
+        urge(n, part);
+        for (let i = 0; i < NF; i++) next[i] = capped(next[i] + part[i]);
+      }
+      for (let i = 0; i < NF; i++) change[i] = LEAD.gain * (next[i] - felt[here + i]);
+      fore.leads = true;
+    }
+    function unled(ticks = 0) { // as if it had learned nothing of this, or as it was saved
+      fore.ticks = min(max(Math.round(ticks) || 0, 0), LEAD.most);
+      fore.seen = fore.count = 0;
+      fore.leads = false;
+      fore.error.fill(0);
+    }
+
     // One substep of the network; returns its spikes.
     function think(t) {
       const { H, M, wIn, wRec, wOut, biasH, thH, vH, curH, fired, hidSpk, hidV, biasM, thM, vM, curM, active, motSpk } = net;
       const { leak, fade, kick } = own;
       feel();
       if (env.sag > 0) delay();
+      if (fore.on) foresee(t);
       curH.set(biasH);
       for (let i = 0; i < NI; i++) {
         inSpk[t * NI + i] = 0;
@@ -2434,8 +2524,10 @@
         habit.nextId = 1 + Math.max(...habit.places.map(m => m.id));
       }
       teach(...habit.places[habit.now].gain);
+      if (gain.delay) unled(gain.delay / cfg.dtTick);
     }
     function unlearn() {
+      unled();
       habit.seconds = habit.error = habit.now = 0;
       habit.places = [place(0)];
       habit.nextId = 1;
@@ -2516,11 +2608,16 @@
         shove(size * cos(angle), 0, size * sin(angle));
         nextPush += between(env.pushGap);
       }
+      // only the walking brain of a body on its feet, and nothing of what was before a fall, a flip or a jump counts on
+      const guided = (fore.watch || fore.model && (env.learning || fore.ticks > 0)) && !life.fell && net === seats[0].net && !env.numb;
+      if (!guided) fore.count = 0;
       for (let t = 0; t < T; t++) {
         if (alive && !silent) {
           if (ear.seat) listen(t);
           if (back.on) recall(t);
+          fore.on = guided;
           spikes += think(t);
+          fore.on = false;
           for (let n = 0; n < NM; n++) {
             const m = cfg.muscles[n];
             drive[n] = pooled(m.plus) - pooled(m.minus);
@@ -2586,7 +2683,7 @@
       out[at + 7] = calmness.shake;
     }
 
-    return { forwards, loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, teach, remember, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
+    return { fore, forwards, loadHalf, loadWhole, tip, reset, calm, tick, live, habit, raise, unlearn, teach, remember, push, grab, hand, shove, setFloor, pose, aim, move, hasFallen, env, life, push0,
              get net() { return net; }, get own() { return own; }, use, forget,
              base, quat, rot, pos, mid, mass, totalMass, q, qd, vel, target, torque, force, load, rest, inSpk, charge, sense, drive, noise,
              tune, hertz, fired: () => nFired, setFired: n => { nFired = n; }, effort: () => work, slip: () => slip, obs, knock, sight, look, addObstacle, moveObstacle, removeObstacle, resettle, strew, setCargo, setWorld, setLand, cargo: () => cargo, pack, spots, touching: () => touching, heightAt, high, jumpGather: () => seats[3].own.gather, inJump, clearance, ear, onMap: () => land !== null, slopeAt: (x, z) => { heightAt(x, z); return [slope[0] - env.nx / env.ny, slope[1]]; }, calmness, retime: () => { startX = feetX(); } };
@@ -3133,10 +3230,10 @@
   // pieces of this and gives the result once it is there, or false if the brain cannot walk well enough.
   // One for all bodies with the same born weights and sizes.
   const rehearsals = [];
-  function rehearse(cfg, brain) {
-    const known = rehearsals.find(r => r.cfg === cfg && ["body", "w_in", "w_rec", "w_out"].every(k => r.brain[k] === brain[k]));
+  function rehearse(cfg, brain, what = rehearsal) {
+    const known = rehearsals.find(r => r.what === what && r.cfg === cfg && ["body", "w_in", "w_rec", "w_out"].every(k => r.brain[k] === brain[k]));
     if (known) return known.advance;
-    const work = rehearsal(cfg, brain);
+    const work = what(cfg, brain);
     let result;
     const advance = pieces => {
       for (; pieces > 0 && result === undefined; pieces--) {
@@ -3145,8 +3242,8 @@
       }
       return result;
     };
-    rehearsals.push({ cfg, brain, advance });
-    if (rehearsals.length > 12) rehearsals.shift();
+    rehearsals.push({ what, cfg, brain, advance });
+    if (rehearsals.length > 24) rehearsals.shift();
     return advance;
   }
   function* rehearsal(cfg, brain) {
@@ -3224,6 +3321,95 @@
       error.fill(0);
     }
     return { weights, noise: noise.map(v => Math.max(Math.sqrt(v), 0.005)) };
+  }
+
+  // What a body feels next, from what it feels now and from its own commands: linear weights and the usual error of each
+  // sense, found in the same way, but with small kicks and twitches, so that it learns what its muscles do.
+  function* foresight(cfg, brain) {
+    const { speed: [low, high] = [0, 0] } = brain.commandRange || {}, engine = makeEngine(cfg), rng = Random.seeded(77);
+    loadBrains(engine, cfg, { ...brain, getup: null, flip: null, jump: null, frontflip: null, learned: undefined });
+    engine.setWorld(fullWorld());
+    engine.reset(1);
+    const { env, life, noise, fore } = engine, { size: S, width: D } = fore, M = cfg.muscles.length, TICKS = 24000, CHECK = 3000;
+    const square = new Float64Array(D * D), weights = new Float64Array(D * S), x = new Float64Array(D), was = new Float64Array(S), usual = new Float64Array(S);
+    const top = Math.min(high, 3.3), between = (from, to) => from + (to - from) * rng.uniform();
+    let count = 0, falls = 0, still = 0;
+    fore.watch = true;
+    const keep = fore.felt.length / S, last = n => ((fore.count - 1 - n) % keep + keep) % keep;
+    const walk = () => { // one tick; then x holds the features and was the senses before it
+      engine.tick(false);
+      if (life.fell) { engine.reset(++falls + 1); still = 0; return false; }
+      if (++still < 40) return false;
+      const a = last(1) * S, g = last(0) * M, c = last(0) * 2;
+      for (let i = 0; i < S; i++) x[i] = was[i] = fore.felt[a + i];
+      for (let m = 0; m < M; m++) x[S + m] = fore.given[g + m];
+      x[S + M] = fore.clock[c]; x[S + M + 1] = fore.clock[c + 1]; x[S + M + 2] = env.speed / 2; x[S + M + 3] = 1;
+      return true;
+    };
+    for (let t = 0; t < TICKS; t++) {
+      if (t % 250 === 0) {
+        env.speed = between(0.3, top);
+        env.turn = t % 1000 === 750 ? between(-1, 1) : 0;
+      }
+      if (t % 200 === 100 && !life.fell) {
+        const a = 2 * Math.PI * rng.uniform(), push = 0.6 * rng.uniform() * cfg.kickSize;
+        engine.shove(push * Math.cos(a), 0, push * Math.sin(a));
+      }
+      for (let m = 0; m < M; m++) noise[m] = 0.85 * noise[m] + 0.08 * between(-1, 1);
+      if (walk()) {
+        count++;
+        const now = last(0) * S;
+        for (let a = 0; a < D; a++) {
+          const v = x[a];
+          if (!v) continue;
+          for (let b = 0, at = a * D; b <= a; b++) square[at + b] += v * x[b];
+          for (let n = 0; n < S; n++) weights[a * S + n] += v * (fore.felt[now + n] - was[n]);
+        }
+      }
+      yield;
+    }
+    if (falls > TICKS / 400 || count < TICKS / 2) return false;
+    for (let a = 0; a < D; a++) square[a * D + a] += 2e-4 * TICKS;
+    yield* solve(square, weights, D, S);
+    noise.fill(0);
+    env.speed = Math.min(COMMON.lessonSpeed, top);
+    env.turn = 0;
+    engine.reset(78);
+    let seen = still = 0;
+    for (let t = 0; t < CHECK; t++) {
+      if (walk() && still > 100) {
+        seen++;
+        const now = last(0) * S;
+        for (let n = 0; n < S; n++) {
+          let e = fore.felt[now + n] - was[n];
+          for (let a = 0; a < D; a++) e -= x[a] * weights[a * S + n];
+          usual[n] += e * e;
+        }
+      }
+      yield;
+    }
+    if (seen < CHECK / 2) return false;
+    return { weights, noise: usual.map(v => Math.max(v / seen, 1e-5)) };
+  }
+  // Least squares: square * result = weights, by Cholesky, then forwards and backwards; square is its lower half.
+  function* solve(square, weights, D, S) {
+    for (let a = 0; a < D; a++) {
+      for (let b = 0; b <= a; b++) {
+        let s = square[a * D + b];
+        for (let k = 0; k < b; k++) s -= square[a * D + k] * square[b * D + k];
+        square[a * D + b] = a === b ? Math.sqrt(s) : s / square[b * D + b];
+      }
+      if (a % 4 === 3) yield;
+    }
+    for (let step = 0; step < 2 * D; step++) {
+      const a = step < D ? step : 2 * D - 1 - step, [k0, k1] = step < D ? [0, a] : [a + 1, D];
+      for (let k = k0; k < k1; k++) {
+        const v = step < D ? square[a * D + k] : square[k * D + a];
+        for (let n = 0; n < S; n++) weights[a * S + n] -= v * weights[k * S + n];
+      }
+      for (let n = 0; n < S; n++) weights[a * S + n] /= square[a * D + a];
+      if (step % 16 === 15) yield;
+    }
   }
 
   // Random, unstructured brains; a per-genome threshold gain spreads them from calm to manic.
@@ -3807,7 +3993,7 @@
       // what a body with eyes sees: of every ray where it starts, what it meets and how many metres that is higher than
       // expected; empty without eyes or while they are closed
       this.sight = [];
-      this.learned = { changed: 0, gain: [1, 1], error: 0, seconds: 0, active: false, memories: [], current: 0, checking: false, event: null, canRemember: false };
+      this.learned = { changed: 0, gain: [1, 1], error: 0, delay: 0, canLead: false, seconds: 0, active: false, memories: [], current: 0, checking: false, event: null, canRemember: false };
     }
 
     setBrain(brain) {
@@ -3821,6 +4007,7 @@
       this.brain = found || null;
       this.canLearn = !!this.engine.habit.born;
       this.engine.habit.normal = this.rehearse = null;
+      this.engine.fore.model = this.foresee = null;
       this.brainKey = named ? brain : null;
       this.silent = !found;
       this.assist = found?.assist || 0;
@@ -3959,9 +4146,10 @@
     // The brain with what it has learned here, to be saved or given to another BodySim.
     learnedBrain() {
       const { gain, places, now } = this.engine.habit, { learned, ...brain } = this.brain || {};
-      if (!this.canLearn || !(gain[0] || gain[1] || places.length > 1)) return this.brain && brain;
+      const delay = this.engine.fore.ticks * this.body.dtTick;
+      if (!this.canLearn || !(gain[0] || gain[1] || places.length > 1 || delay)) return this.brain && brain;
       const memories = places.map((p, n) => ({ ...p, gain: n === now ? [...gain] : p.gain, feel: Array.from(p.feel, v => +v.toFixed(4)) }));
-      return { ...brain, learned: { memories, current: places[now].id } };
+      return { ...brain, learned: { memories, current: places[now].id, ...(delay && { delay }) } };
     }
     // The same body in the same world and life, but with the weights it was born with and never learning.
     twin() {
@@ -4042,6 +4230,9 @@
       if (env.learning && this.canLearn && e.habit.normal === null) {
         this.rehearse ||= rehearse(cfg, this.brain);
         e.habit.normal = this.rehearse(40) ?? null;
+      } else if ((env.learning || e.fore.ticks > 0) && this.canLearn && e.fore.model === null) { // then what it will feel next
+        this.foresee ||= rehearse(cfg, this.brain, foresight);
+        e.fore.model = this.foresee(40) ?? null;
       }
       env.spikeCost = Math.max(Number(this.spikeCost) || 0, 0);
       env.pushes = this.pushes ? 1 : 0;
@@ -4156,6 +4347,8 @@
       this.learned.gain[1] = Math.exp(gain[1]);
       this.learned.error = this.canLearn ? habit.error : 0;
       this.learned.seconds = habit.seconds;
+      this.learned.delay = Math.round(1000 * e.fore.ticks * this.body.dtTick); // ms by which it has learned that its senses are late
+      this.learned.canLead = !!e.fore.model; // it has found out what it will feel next
       const { memories } = this.learned;
       memories.length = habit.places.length;
       habit.places.forEach((p, n) => {
