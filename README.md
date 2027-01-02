@@ -70,7 +70,7 @@ After a fall it stood again within 6 s in 59% of the cases, against 26%. It pays
 
 <img src="assets/live_getup.png" width="100%" alt="From lying on the ground to standing in about three seconds: roll over, prop on an arm, lunge, stand">
 
-*On trial since 26 December 2026: newer brains for the human and the raptor. The human now flips straight out of a walk instead of stopping first, and that is not reliable yet. The numbers for these two below were measured with their earlier brains.*
+*The human and the raptor have had newer brains since 26 December 2026. In an independent check over all test worlds, 16 unseen lives each, the raptor stayed up in 93% of them against 70% for its earlier brain, and the human in 84% against 82%. The human now flips straight out of a walk: 98% of 96 backflips at 1.2 m/s landed. The more detailed numbers below were measured with the earlier brains.*
 
 **It does a backflip.** Press *Flip*: it stops if it is moving, jumps, turns over backwards and walks on. A third spiking brain does this without any outside force. It landed in 72 of 72 unseen tries, ordered while standing, walking and running, and 71 times it was still up 9 s later. It learned this on normal ground only: on ice, with 10 kg on its back or with weak muscles it never landed.
 
